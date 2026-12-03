@@ -1,0 +1,34 @@
+ALTER TABLE users
+  ADD COLUMN avatar_data MEDIUMBLOB NULL,
+  ADD COLUMN avatar_mime VARCHAR(30) NULL;
+
+CREATE TABLE user_addresses (
+  id CHAR(36) CHARACTER SET ascii PRIMARY KEY,
+  user_id CHAR(36) CHARACTER SET ascii NOT NULL,
+  label VARCHAR(40) NOT NULL,
+  recipient VARCHAR(100) NOT NULL,
+  phone VARCHAR(30) NOT NULL,
+  line1 VARCHAR(200) NOT NULL,
+  line2 VARCHAR(200) NOT NULL DEFAULT '',
+  city VARCHAR(100) NOT NULL,
+  region VARCHAR(100) NOT NULL,
+  postal_code VARCHAR(20) NOT NULL,
+  country VARCHAR(100) NOT NULL,
+  is_default BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+  INDEX addresses_user (user_id, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE account_orders (
+  id CHAR(36) CHARACTER SET ascii PRIMARY KEY,
+  user_id CHAR(36) CHARACTER SET ascii NOT NULL,
+  order_number VARCHAR(50) NOT NULL UNIQUE,
+  status VARCHAR(30) NOT NULL,
+  currency CHAR(3) CHARACTER SET ascii NOT NULL,
+  total DECIMAL(12,2) UNSIGNED NOT NULL,
+  items JSON NOT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE RESTRICT,
+  INDEX orders_user_date (user_id, created_at, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

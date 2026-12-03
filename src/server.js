@@ -1,0 +1,41 @@
+import { loadConfig } from "./config.js";
+import { createDatabase } from "./database.js";
+import { createApp } from "./app.js";
+
+const config = loadConfig(process.env, { allowUnconfiguredDatabase: true });
+const pool = createDatabase(config);
+if (!config.databaseConfigured)
+  console.warn(
+    "MySQL is not configured. API is live; account endpoints return 503 until .env is configured and the API restarted.",
+  );
+const app = createApp({ pool, config });
+const server = app.listen(config.PORT, config.HOST, () =>
+  console.log(`ESSRA API listening on ${config.HOST}:${config.PORT}`),
+);
+server.requestTimeout = 30000;
+server.headersTimeout = 15000;
+const cleanup = setInterval(
+  () => {
+    pool
+      .execute(
+        "DELETE FROM sessions WHERE expires_at<=UTC_TIMESTAMP() LIMIT 1000",
+      )
+      .catch(() => console.error("Session cleanup failed"));
+  },
+  60 * 60 * 1000,
+).unref();
+
+let stopping = false;
+async function shutdown() {
+  if (stopping) return;
+  stopping = true;
+  clearInterval(cleanup);
+  const force = setTimeout(() => process.exit(1), 10000).unref();
+  server.close(async () => {
+    await pool.end();
+    clearTimeout(force);
+    process.exit(0);
+  });
+}
+process.on("SIGINT", shutdown);
+process.on("SIGTERM", shutdown);
