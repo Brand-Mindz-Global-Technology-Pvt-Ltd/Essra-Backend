@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
 import { loadConfig } from "../src/config.js";
 import { dbOptions, assertMySql } from "../src/db.js";
-import { digest } from "../src/security.js";
+import { migrationChecksum, matchesMigrationChecksum } from "../src/schema.js";
 
 export async function migrate(config, statusOnly = false) {
   const connection = await mysql.createConnection({
@@ -32,9 +32,9 @@ export async function migrate(config, statusOnly = false) {
     );
     for (const name of files) {
       const sql = await readFile(new URL(name, directory), "utf8"),
-        checksum = digest(sql),
+        checksum = migrationChecksum(sql),
         previous = applied.find((row) => row.name === name);
-      if (previous && previous.checksum !== checksum)
+      if (previous && !matchesMigrationChecksum(sql, previous.checksum))
         throw new Error(`Migration changed after application: ${name}`);
       if (previous) {
         console.log(`Applied: ${name}`);

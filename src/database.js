@@ -24,11 +24,17 @@ export function createDatabase(config) {
       );
     if (!initialization) {
       initialization = (async () => {
+        let stage = "connection";
         try {
           await assertMySql(pool);
+          stage = "schema";
           await ensureSchema(pool);
           ready = true;
-        } catch {
+        } catch (error) {
+          // Never log raw driver messages: they may contain SQL or credentials.
+          const code = typeof error.code === "string" && /^[A-Z0-9_]+$/.test(error.code)
+            ? error.code : "READINESS_CHECK_FAILED";
+          console.error(JSON.stringify({ event: "database_not_ready", stage, code }));
           retryAfter = Date.now() + 5000;
           throw new ApiError(
             503,
