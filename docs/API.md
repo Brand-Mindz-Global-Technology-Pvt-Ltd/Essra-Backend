@@ -16,23 +16,21 @@ Base URL: `/api/v1/auth`. Requests use JSON (maximum 100 KB). Unknown body field
 
 Optional `username`: 3-40 lowercase letters, numbers, `.`, `_` or `-`. If omitted, one is generated. Password length: 12-128 characters. Phone: 7-15 digits, allowing international formatting. Password confirmation must match; it is never stored.
 
-Returns 201 and an HttpOnly session cookie:
+Returns 202 after the email provider accepts the verification email:
 
 ```json
-{
-  "data": {
-    "user": {
-      "id": "uuid",
-      "name": "Test Customer",
-      "username": "essra_generated",
-      "email": "customer@example.com",
-      "phone": "+49 151 1234567"
-    },
-    "csrfToken": "random-csrf-token",
-    "expiresAt": "ISO-8601 timestamp"
-  }
-}
+{ "data": { "verificationRequired": true, "challengeId": "uuid", "email": "customer@example.com", "expiresAt": "ISO-8601 timestamp", "resendAfterSeconds": 60 } }
 ```
+
+No user or session is created at this stage. The pending password is hashed; the six-digit code is stored as a keyed HMAC, never plaintext. Missing SMTP configuration or failed delivery returns 503 without pretending that email was sent.
+
+## POST /signup/verify
+
+Accepts `{ "challengeId": "uuid", "otp": "123456" }`. The code expires after 10 minutes, permits five failed guesses, and is consumed exactly once. Successful verification returns 201 with an HttpOnly session cookie and `{ data: { user: { id, name, username, email, phone }, csrfToken, expiresAt } }`. User insertion, email verification, code consumption and session creation are atomic. Wrong codes return 400, expired/consumed challenges return 410, and exhausted attempts return 429.
+
+## POST /signup/resend
+
+Accepts `{ "challengeId": "uuid" }`. Returns 202 with the same challenge response after successful mail delivery. Only the newest code works. There is a 60-second cooldown and a five-emails-per-hour limit per pending email, in addition to per-IP authentication limits. Resend resets the expiry and wrong-guess count. Starting signup again for the same email shares the same send budget.
 
 ## POST /login
 
@@ -40,7 +38,7 @@ Returns 201 and an HttpOnly session cookie:
 { "username": "customer@example.com", "password": "a-long-unique-passphrase" }
 ```
 
-`username` accepts the actual username or email address. Returns 200 with the same session response shape as signup and rotates the current cookie. Incorrect credentials return generic 401 `INVALID_CREDENTIALS`.
+`username` accepts the actual username or email address. Returns 200 with the same session response shape as signup verification and rotates the current cookie. Incorrect credentials return generic 401 `INVALID_CREDENTIALS`.
 
 ## POST /google
 
@@ -60,7 +58,7 @@ Requires the session cookie and `X-CSRF-Token` header from signup/login/me. Send
 
 ## Status codes
 
-- 200: successful login/session lookup; 201: account created; 204: logged out.
+- 200: successful login/session lookup; 201: verified account created; 202: verification email accepted; 204: logged out.
 - 400: malformed JSON; 401: invalid credentials or expired session.
 - 403: invalid CSRF token or untrusted browser origin; 404: endpoint not found.
 - 409: duplicate account identity or explicit Google linking required.

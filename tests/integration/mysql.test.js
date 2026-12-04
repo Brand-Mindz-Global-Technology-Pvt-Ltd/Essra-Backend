@@ -20,11 +20,14 @@ test(
     const config = loadConfig({
       ...process.env,
       NODE_ENV: "test",
+      OTP_SECRET: "test-only-email-verification-secret-12345",
       DB_NAME: process.env.TEST_DB_NAME,
     });
     await migrate(config);
     const pool = createPool(config);
-    const server = createApp({ pool, config, logRequests: false }).listen(
+    let mailedCode;
+    const mailer={configured:true,sendSignupCode:async(_email,code)=>{mailedCode=code;}};
+    const server = createApp({ pool, config, logRequests: false, mailer }).listen(
       0,
       "127.0.0.1",
     );
@@ -59,9 +62,13 @@ test(
       password: "test long passphrase",
       confirmPassword: "test long passphrase",
     });
-    assert.equal(response.status, 201);
-    session.cookie = response.headers.get("set-cookie").split(";")[0];
-    const account = (await response.json()).data;
+    assert.equal(response.status, 202);
+    assert.equal(response.headers.get("set-cookie"),null);
+    const challenge=(await response.json()).data;
+    const verified=await request("/auth/signup/verify","POST",{challengeId:challenge.challengeId,otp:mailedCode});
+    assert.equal(verified.status,201);
+    session.cookie = verified.headers.get("set-cookie").split(";")[0];
+    const account = (await verified.json()).data;
     session.csrf = account.csrfToken;
     const [[stored]] = await pool.execute(
       "SELECT password_hash FROM users WHERE id=?",

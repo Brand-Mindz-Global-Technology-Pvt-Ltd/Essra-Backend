@@ -23,6 +23,7 @@
     "google-auth-library": "^10.0.0",
     "helmet": "^8.1.0",
     "mysql2": "^3.14.0",
+    "nodemailer": "^10.6.3",
     "zod": "^4.0.0"
   }
 }

@@ -7,11 +7,11 @@ import {
   digest,
   newToken,
   safeEqual,
-  hashPassword,
   verifyPassword,
 } from "../security.js";
 import { parse, text, ok, fail } from "../http.js";
 import { transaction } from "../db.js";
+import { createSignupVerification } from "../signupVerification.js";
 
 const email = z
   .string()
@@ -65,7 +65,8 @@ export function authMiddleware(pool, config) {
     next();
   };
 }
-export function authRouter(pool, config, authenticate) {
+export function authRouter(pool, config, authenticate, mailer) {
+  const verification = createSignupVerification(pool,config,mailer);
   const router = Router();
   const limiter = rateLimit({
     windowMs: 15 * 60 * 1000,
@@ -92,9 +93,9 @@ export function authRouter(pool, config, authenticate) {
     const token = newToken(),
       csrfToken = newToken();
     const expires = new Date(Date.now() + config.SESSION_DAYS * 86400000);
-    await transaction(pool, async (connection) => {
+    const rejection = await transaction(pool, async (connection) => {
       // Signup and its first session must succeed or roll back together.
-      if (createUser) await createUser(connection);
+      if (createUser) { const error = await createUser(connection); if(error) return error; }
       // Serializes session count enforcement for concurrent logins.
       await connection.execute("SELECT id FROM users WHERE id=? FOR UPDATE", [
         user.id,
@@ -120,6 +121,7 @@ export function authRouter(pool, config, authenticate) {
         [digest(token), user.id, csrfToken, expires],
       );
     });
+    if(rejection) fail(rejection.status,rejection.code,rejection.message);
     res.cookie(config.cookieName, token, { ...cookie, expires });
     return ok(
       res,
@@ -151,18 +153,16 @@ export function authRouter(pool, config, authenticate) {
         }),
       req.body,
     );
-    const user = {
-      id: randomUUID(),
-      ...input,
-      username: input.username || `essra_${newToken().slice(0, 12)}`,
-    };
-    const hash = await hashPassword(input.password);
-    return createSession(req, res, user, 201, async (connection) => {
-      await connection.execute(
-        "INSERT INTO users(id,name,username,email,phone,password_hash) VALUES(?,?,?,?,?,?)",
-        [user.id, user.name, user.username, user.email, user.phone, hash],
-      );
-    });
+    return ok(res,await verification.start(input),202);
+  });
+  router.post("/signup/verify",limiter,async(req,res)=>{
+    const input=parse(z.object({challengeId:z.string().uuid(),otp:z.string().regex(/^[0-9]{6}$/)}).strict(),req.body);
+    const user={id:randomUUID()};
+    return createSession(req,res,user,201,connection=>verification.consume(connection,input,user));
+  });
+  router.post("/signup/resend",limiter,async(req,res)=>{
+    const {challengeId}=parse(z.object({challengeId:z.string().uuid()}).strict(),req.body);
+    return ok(res,await verification.resend(challengeId),202);
   });
 
   router.post("/login", limiter, async (req, res) => {
@@ -243,7 +243,7 @@ export function authRouter(pool, config, authenticate) {
         active: true,
       };
       await connection.execute(
-        "INSERT INTO users(id,name,username,email,google_sub) VALUES(?,?,?,?,?)",
+        "INSERT INTO users(id,name,username,email,google_sub,email_verified_at) VALUES(?,?,?,?,?,UTC_TIMESTAMP())",
         [
           created.id,
           created.name,

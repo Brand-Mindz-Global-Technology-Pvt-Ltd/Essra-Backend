@@ -7,8 +7,9 @@ import { randomUUID } from "node:crypto";
 import { ApiError, errorHandler, ok, fail } from "./http.js";
 import { authMiddleware, authRouter } from "./routes/auth.routes.js";
 import { accountRouter } from "./routes/account.routes.js";
+import { createSignupMailer } from "./mail.js";
 
-export function createApp({ pool, config, logRequests = true }) {
+export function createApp({ pool, config, logRequests = true, mailer = createSignupMailer(config) }) {
   const app = express();
   app.disable("x-powered-by");
   if (config.TRUST_PROXY_HOPS) app.set("trust proxy", config.TRUST_PROXY_HOPS);
@@ -93,7 +94,7 @@ export function createApp({ pool, config, logRequests = true }) {
     }
     next();
   });
-  app.use("/api/v1/auth", authRouter(pool, config, authenticate));
+  app.use("/api/v1/auth", authRouter(pool, config, authenticate, mailer));
   app.use("/api/v1/account", accountRouter(pool, authenticate));
 
   app.use((req, res, next) =>

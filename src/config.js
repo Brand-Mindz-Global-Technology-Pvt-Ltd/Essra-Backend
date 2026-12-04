@@ -20,6 +20,12 @@ const envSchema = z.object({
   TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(5).default(0),
   SESSION_DAYS: z.coerce.number().int().min(1).max(30).default(7),
   GOOGLE_CLIENT_ID: z.string().default(""),
+  SMTP_HOST: z.string().default(""),
+  SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(465),
+  SMTP_USER: z.string().default(""),
+  SMTP_PASSWORD: z.string().default(""),
+  SMTP_FROM: z.union([z.literal(""),z.string().email()]).default(""),
+  OTP_SECRET: z.union([z.literal(""),z.string().min(32)]).default(""),
 });
 
 export function loadConfig(
