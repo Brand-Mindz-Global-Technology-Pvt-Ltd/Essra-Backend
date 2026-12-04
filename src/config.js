@@ -4,8 +4,8 @@ const envSchema = z.object({
   NODE_ENV: z
     .enum(["development", "test", "production"])
     .default("development"),
-  HOST: z.string().default("127.0.0.1"),
-  PORT: z.coerce.number().int().min(1).max(65535).default(4000),
+  HOST: z.string().min(1).optional(),
+  PORT: z.coerce.number().int().min(1).max(65535).optional(),
   DB_HOST: z.string().default("127.0.0.1"),
   DB_PORT: z.coerce.number().int().min(1).max(65535).default(3306),
   DB_NAME: z
@@ -40,6 +40,10 @@ export function loadConfig(
     );
   }
   const config = parsed.data;
+  // Managed hosting must expose the listener to its reverse proxy. Explicit
+  // platform settings always take precedence; local development stays local.
+  config.HOST ??= config.NODE_ENV === "production" ? "0.0.0.0" : "127.0.0.1";
+  config.PORT ??= config.NODE_ENV === "production" ? 3000 : 4000;
   config.databaseConfigured = Boolean(
     config.DB_NAME && config.DB_USER && config.DB_PASSWORD,
   );
