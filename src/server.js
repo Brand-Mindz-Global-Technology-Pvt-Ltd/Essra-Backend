@@ -21,6 +21,7 @@ const cleanup = setInterval(
         "DELETE FROM sessions WHERE expires_at<=UTC_TIMESTAMP() LIMIT 1000",
       )
       .catch(() => console.error("Session cleanup failed"));
+    pool.execute("DELETE FROM admin_sessions WHERE expires_at<=UTC_TIMESTAMP() LIMIT 1000").catch(()=>console.error("Admin session cleanup failed"));
     pool.execute("DELETE FROM signup_verifications WHERE expires_at<DATE_SUB(UTC_TIMESTAMP(),INTERVAL 1 HOUR)").catch(()=>console.error("Verification cleanup failed"));
   },
   60 * 60 * 1000,

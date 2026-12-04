@@ -16,7 +16,7 @@ NODE_ENV=production
 HOST=0.0.0.0
 PORT=3000
 CORS_ORIGINS=https://essrafoods.com,https://www.essrafoods.com
-ADMIN_EMAILS=steve.code03@gmail.com
+ADMIN_GOOGLE_CLIENT_ID=
 ```
 
 Hostinger documents port 3000 for this managed Node hosting. If the platform
@@ -48,9 +48,35 @@ printing secrets. Deployment success alone does not prove runtime health.
 
 ## Admin dashboard and customers
 
-The allowlisted email must be a registered user and sign in through the normal
-account login. No admin password is hardcoded or exposed in frontend settings.
-Requests require the existing HttpOnly session; other users receive 403.
+Admin accounts are stored separately in `admin`; their sessions use
+`admin_sessions` and a separate HttpOnly cookie. Customer sessions never authorize
+admin requests. There is no public admin signup or password login. Only manually
+provisioned active admins can use Google sign-in.
+
+Migration 007 and the manual record for steve.code03@gmail.com were applied to the
+configured database during implementation. To provision another approved admin:
+
+```sh
+npm run db:migrate
+npm run admin:provision -- --email approved@gmail.com --name "Administrator"
+```
+
+Provisioning an existing account preserves its status and linked Google identity.
+No customer accounts are copied, deleted, or promoted. ADMIN_EMAILS is obsolete
+and can be removed from hPanel; it no longer grants access.
+
+The login screen is at `/admin` or `/admin/login`. With ADMIN_GOOGLE_CLIENT_ID
+unset, it displays a disabled Google button as requested. To enable it later,
+create a Google OAuth Web Client ID with the actual storefront HTTPS origins,
+set ADMIN_GOOGLE_CLIENT_ID in hPanel and restart Node. No client secret is used
+or exposed to the browser. The backend verifies Google's ID token and binds its
+stable subject to the manually approved admin on first successful sign-in.
+
+GET `/api/v1/admin/auth/config` returns only the public Google client ID or null.
+POST `/api/v1/admin/auth/google` accepts a verified Google credential. GET
+`/api/v1/admin/auth/me` checks the separate admin session; POST
+`/api/v1/admin/auth/logout` requires its admin CSRF token. No tokens are stored in
+browser localStorage. Admin logout does not log out the customer account.
 
 - GET `/api/v1/admin/dashboard?days=30` supports 7, 30 or 90 day sales windows.
   Customer and order totals are all-time. Revenue excludes cancelled orders;
@@ -60,8 +86,7 @@ Requests require the existing HttpOnly session; other users receive 403.
   supports Active/Inactive filters, and returns no passwords or session tokens.
   Customer mutations are not enabled by these read-only endpoints.
 
-These endpoints use existing tables and require no new migrations. Deploy both
-the backend and rebuilt frontend; set ADMIN_EMAILS in hPanel and restart Node.
+Deploy both the backend and rebuilt frontend with migration 007 applied.
 
 ## Categories and subcategories
 

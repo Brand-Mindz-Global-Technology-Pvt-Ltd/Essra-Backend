@@ -12,48 +12,104 @@ const paging = z.object({
 
 export function adminRouter(pool, config, authenticate) {
   const router = Router();
-  router.use(authenticate, (req, res, next) => {
-    if (!config.adminEmails?.includes(req.user.email.toLowerCase()))
-      fail(403, "ADMIN_REQUIRED", "This account does not have admin access.");
-    next();
-  });
+  router.use(authenticate);
   router.use("/categories", categoryRouter(pool));
   router.get("/customers", async (req, res) => {
     const { page, pageSize, search, status } = parse(paging, req.query);
-    const conditions = [], params = [];
+    const conditions = [],
+      params = [];
     if (search) {
-      conditions.push("(LOCATE(?,name)>0 OR LOCATE(?,email)>0 OR LOCATE(?,COALESCE(phone,''))>0)");
+      conditions.push(
+        "(LOCATE(?,name)>0 OR LOCATE(?,email)>0 OR LOCATE(?,COALESCE(phone,''))>0)",
+      );
       params.push(search, search, search);
     }
-    if (status) { conditions.push("active=?"); params.push(status === "Active" ? 1 : 0); }
+    if (status) {
+      conditions.push("active=?");
+      params.push(status === "Active" ? 1 : 0);
+    }
     const where = conditions.length ? ` WHERE ${conditions.join(" AND ")}` : "";
-    const [[count]] = await pool.execute(`SELECT COUNT(*) total FROM users${where}`, params);
+    const [[count]] = await pool.execute(
+      `SELECT COUNT(*) total FROM users${where}`,
+      params,
+    );
     const [rows] = await pool.execute(
-      `SELECT id,name,email,phone,active,created_at FROM users${where} ORDER BY created_at DESC,id LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`, params,
+      `SELECT id,name,email,phone,active,created_at FROM users${where} ORDER BY created_at DESC,id LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`,
+      params,
     );
     return ok(res, {
-      items: rows.map(row => ({ id: row.id, name: row.name, email: row.email, phone: row.phone,
-        status: row.active ? "Active" : "Inactive", createdAt: row.created_at })),
-      total: Number(count.total), statuses: ["Active", "Inactive"],
+      items: rows.map((row) => ({
+        id: row.id,
+        name: row.name,
+        email: row.email,
+        phone: row.phone,
+        status: row.active ? "Active" : "Inactive",
+        createdAt: row.created_at,
+      })),
+      total: Number(count.total),
+      statuses: ["Active", "Inactive"],
       capabilities: { create: false, update: false, delete: false },
     });
   });
   router.get("/dashboard", async (req, res) => {
-    const { days } = parse(z.object({ days: z.coerce.number().int().refine(value => [7,30,90].includes(value)).default(30) }), req.query);
-    const [[customers]] = await pool.execute("SELECT COUNT(*) total FROM users");
-    const [[orders]] = await pool.execute("SELECT COUNT(*) total FROM account_orders");
+    const { days } = parse(
+      z.object({
+        days: z.coerce
+          .number()
+          .int()
+          .refine((value) => [7, 30, 90].includes(value))
+          .default(30),
+      }),
+      req.query,
+    );
+    const [[customers]] = await pool.execute(
+      "SELECT COUNT(*) total FROM users",
+    );
+    const [[orders]] = await pool.execute(
+      "SELECT COUNT(*) total FROM account_orders",
+    );
     // Keep different currencies separate rather than adding incompatible amounts.
-    const [totals] = await pool.execute("SELECT currency,SUM(total) revenue FROM account_orders WHERE created_at>=DATE_SUB(UTC_TIMESTAMP(),INTERVAL ? DAY) AND status<>'cancelled' GROUP BY currency", [days]);
+    const [totals] = await pool.execute(
+      "SELECT currency,SUM(total) revenue FROM account_orders WHERE created_at>=DATE_SUB(UTC_TIMESTAMP(),INTERVAL ? DAY) AND status<>'cancelled' GROUP BY currency",
+      [days],
+    );
     const currency = totals.length === 1 ? totals[0].currency : null;
-    const [sales] = currency ? await pool.execute("SELECT DATE_FORMAT(created_at,'%Y-%m-%d') label,SUM(total) revenue FROM account_orders WHERE created_at>=DATE_SUB(UTC_TIMESTAMP(),INTERVAL ? DAY) AND status<>'cancelled' AND currency=? GROUP BY label ORDER BY label", [days,currency]) : [[]];
-    const [recent] = await pool.execute("SELECT o.id,o.order_number,o.created_at,o.total,o.currency,o.status,u.name customer FROM account_orders o JOIN users u ON u.id=o.user_id ORDER BY o.created_at DESC,o.id DESC LIMIT 5");
+    const [sales] = currency
+      ? await pool.execute(
+          "SELECT DATE_FORMAT(created_at,'%Y-%m-%d') label,SUM(total) revenue FROM account_orders WHERE created_at>=DATE_SUB(UTC_TIMESTAMP(),INTERVAL ? DAY) AND status<>'cancelled' AND currency=? GROUP BY label ORDER BY label",
+          [days, currency],
+        )
+      : [[]];
+    const [recent] = await pool.execute(
+      "SELECT o.id,o.order_number,o.created_at,o.total,o.currency,o.status,u.name customer FROM account_orders o JOIN users u ON u.id=o.user_id ORDER BY o.created_at DESC,o.id DESC LIMIT 5",
+    );
     return ok(res, {
       currency,
-      stats: { customers: { value: Number(customers.total) }, orders: { value: Number(orders.total) },
-        revenue: { value: totals.length === 0 ? 0 : currency ? Number(totals[0].revenue) : null }, products: { value: null } },
-      sales: sales.map(row => ({ label: row.label, revenue: Number(row.revenue) })),
-      recentOrders: recent.map(row => ({ id: row.order_number, customer: row.customer,
-        date: new Date(row.created_at).toISOString().slice(0,10), amount: Number(row.total), currency: row.currency, status: row.status })),
+      stats: {
+        customers: { value: Number(customers.total) },
+        orders: { value: Number(orders.total) },
+        revenue: {
+          value:
+            totals.length === 0
+              ? 0
+              : currency
+                ? Number(totals[0].revenue)
+                : null,
+        },
+        products: { value: null },
+      },
+      sales: sales.map((row) => ({
+        label: row.label,
+        revenue: Number(row.revenue),
+      })),
+      recentOrders: recent.map((row) => ({
+        id: row.order_number,
+        customer: row.customer,
+        date: new Date(row.created_at).toISOString().slice(0, 10),
+        amount: Number(row.total),
+        currency: row.currency,
+        status: row.status,
+      })),
     });
   });
   return router;

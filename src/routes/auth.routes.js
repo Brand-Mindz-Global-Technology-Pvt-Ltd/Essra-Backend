@@ -1,7 +1,6 @@
 import { Router } from "express";
 import { rateLimit } from "express-rate-limit";
 import { randomUUID } from "node:crypto";
-import { OAuth2Client } from "google-auth-library";
 import { z } from "zod";
 import {
   digest,
@@ -196,6 +195,7 @@ export function authRouter(pool, config, authenticate, mailer) {
     );
     let payload;
     try {
+      const { OAuth2Client } = await import("google-auth-library");
       const ticket = await new OAuth2Client(
         config.GOOGLE_CLIENT_ID,
       ).verifyIdToken({

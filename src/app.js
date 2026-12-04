@@ -8,6 +8,7 @@ import { ApiError, errorHandler, ok, fail } from "./http.js";
 import { authMiddleware, authRouter } from "./routes/auth.routes.js";
 import { accountRouter } from "./routes/account.routes.js";
 import { adminRouter } from "./routes/admin.routes.js";
+import { adminMiddleware, adminAuthRouter } from "./routes/adminAuth.routes.js";
 import { createSignupMailer } from "./mail.js";
 
 export function createApp({ pool, config, logRequests = true, mailer = createSignupMailer(config) }) {
@@ -101,7 +102,9 @@ export function createApp({ pool, config, logRequests = true, mailer = createSig
   });
   app.use("/api/v1/auth", authRouter(pool, config, authenticate, mailer));
   app.use("/api/v1/account", accountRouter(pool, authenticate));
-  app.use("/api/v1/admin", adminRouter(pool, config, authenticate));
+  const authenticateAdmin = adminMiddleware(pool, config);
+  app.use("/api/v1/admin/auth", adminAuthRouter(pool, config, authenticateAdmin));
+  app.use("/api/v1/admin", adminRouter(pool, config, authenticateAdmin));
 
   app.use((req, res, next) =>
     next(new ApiError(404, "NOT_FOUND", "Endpoint not found.")),
