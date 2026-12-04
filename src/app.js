@@ -67,6 +67,10 @@ export function createApp({ pool, config, logRequests = true, mailer = createSig
         }),
     }),
   );
+  app.get("/", (req, res) => {
+    res.set("Cache-Control", "no-store");
+    return ok(res, { service: "ESSRA API", status: "ok" });
+  });
   app.get("/health/live", (req, res) => ok(res, { status: "ok" }));
   app.get("/health/ready", async (req, res) => {
     try {
