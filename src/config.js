@@ -20,6 +20,7 @@ const envSchema = z.object({
   TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(5).default(0),
   SESSION_DAYS: z.coerce.number().int().min(1).max(30).default(7),
   GOOGLE_CLIENT_ID: z.string().default(""),
+  ADMIN_EMAILS: z.string().default(""),
   SMTP_HOST: z.string().default(""),
   SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(465),
   SMTP_USER: z.string().default(""),
@@ -40,6 +41,9 @@ export function loadConfig(
     );
   }
   const config = parsed.data;
+  config.adminEmails = config.ADMIN_EMAILS.split(",").map(value => value.trim().toLowerCase()).filter(Boolean);
+  if (config.adminEmails.some(value => !z.string().email().safeParse(value).success))
+    throw new Error("ADMIN_EMAILS must contain registered email addresses");
   // Managed hosting must expose the listener to its reverse proxy. Explicit
   // platform settings always take precedence; local development stays local.
   config.HOST ??= config.NODE_ENV === "production" ? "0.0.0.0" : "127.0.0.1";

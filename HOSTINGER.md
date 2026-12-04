@@ -16,6 +16,7 @@ NODE_ENV=production
 HOST=0.0.0.0
 PORT=3000
 CORS_ORIGINS=https://essrafoods.com,https://www.essrafoods.com
+ADMIN_EMAILS=steve.code03@gmail.com
 ```
 
 Hostinger documents port 3000 for this managed Node hosting. If the platform
@@ -44,5 +45,41 @@ A Hostinger HTML 503 can mean the Node process is unreachable or has crashed.
 An API JSON 503 with DATABASE_NOT_READY is a separate database/schema problem.
 Runtime logs identify startup configuration errors by variable name without
 printing secrets. Deployment success alone does not prove runtime health.
+
+## Admin dashboard and customers
+
+The allowlisted email must be a registered user and sign in through the normal
+account login. No admin password is hardcoded or exposed in frontend settings.
+Requests require the existing HttpOnly session; other users receive 403.
+
+- GET `/api/v1/admin/dashboard?days=30` supports 7, 30 or 90 day sales windows.
+  Customer and order totals are all-time. Revenue excludes cancelled orders;
+  multiple currencies are not added together. Product count stays unavailable
+  until a database catalogue exists.
+- GET `/api/v1/admin/customers?page=1&pageSize=20&search=&status=` reads users,
+  supports Active/Inactive filters, and returns no passwords or session tokens.
+  Customer mutations are not enabled by these read-only endpoints.
+
+These endpoints use existing tables and require no new migrations. Deploy both
+the backend and rebuilt frontend; set ADMIN_EMAILS in hPanel and restart Node.
+
+## Categories and subcategories
+
+Migration `006_category.sql` creates only one table, `category`. A NULL parent_id
+identifies a category; a parent reference identifies its subcategory. The API
+supports two levels and blocks cycles and deletion of parents with children.
+Unique slugs are lowercase, globally unique, and contain letters, digits and hyphens.
+
+Admin-only endpoints are GET/POST `/api/v1/admin/categories` and PATCH/DELETE
+`/api/v1/admin/categories/:id`. Writes require the existing session and CSRF token.
+The complete save payload contains name, slug, image, parentId (empty for root),
+status (Active/Inactive), and sortOrder. Images are HTTPS URLs or validated small
+JPEG/PNG/WebP data URLs; the browser resizes uploads, which are stored in the same
+category row. No separate image or subcategory table is used.
+
+Apply migrations before restarting the matching backend release. Migration 006
+was applied to the configured database during implementation; running the
+migration command against that database again skips it. Deploy the new frontend
+to enable image upload and parent selection. No sample categories are seeded.
 
 Reference: https://www.hostinger.com/support/fix-failed-to-build-application-error-hostinger-node-js/

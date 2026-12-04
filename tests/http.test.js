@@ -96,11 +96,12 @@ test("HTTP boundaries reject bad origins, input, unauthenticated account access 
     "/wishlist",
     "/orders",
     "/content/offer",
-    "/admin/products",
   ]) {
     assert.equal((await request("/api/v1" + path)).status, 404);
   }
   assert.equal((await request("/api/v1/unknown")).status, 404);
+  assert.equal((await request("/api/v1/admin/customers")).status, 401);
+  assert.equal((await request("/api/v1/admin/dashboard")).status, 401);
   const cookie = `${config.cookieName}=${token}`;
   assert.equal(
     (
