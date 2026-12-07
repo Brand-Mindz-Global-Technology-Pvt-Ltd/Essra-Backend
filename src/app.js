@@ -10,6 +10,7 @@ import { accountRouter } from "./routes/account.routes.js";
 import { adminRouter } from "./routes/admin.routes.js";
 import { adminMiddleware, adminAuthRouter } from "./routes/adminAuth.routes.js";
 import { createSignupMailer } from "./mail.js";
+import { contactRouter } from "./routes/contact.routes.js";
 
 export function createApp({ pool, config, logRequests = true, mailer = createSignupMailer(config) }) {
   const app = express();
@@ -50,6 +51,7 @@ export function createApp({ pool, config, logRequests = true, mailer = createSig
       exposedHeaders: ["X-Request-Id"],
     }),
   );
+  app.use('/api/v1/contact', express.json({ limit: '3mb' }));
   app.use(express.json({ limit: "100kb" }));
   app.use(cookieParser());
   app.use(
@@ -101,9 +103,10 @@ export function createApp({ pool, config, logRequests = true, mailer = createSig
     next();
   });
   app.use("/api/v1/auth", authRouter(pool, config, authenticate, mailer));
+  app.use('/api/v1/contact', contactRouter(mailer));
   app.use("/api/v1/account", accountRouter(pool, authenticate));
   const authenticateAdmin = adminMiddleware(pool, config);
-  app.use("/api/v1/admin/auth", adminAuthRouter(pool, config, authenticateAdmin));
+  app.use("/api/v1/admin/auth", adminAuthRouter(pool, config, authenticateAdmin, { mailer }));
   app.use("/api/v1/admin", adminRouter(pool, config, authenticateAdmin));
 
   app.use((req, res, next) =>

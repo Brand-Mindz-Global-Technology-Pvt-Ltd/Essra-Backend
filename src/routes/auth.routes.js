@@ -67,6 +67,9 @@ export function authMiddleware(pool, config) {
 export function authRouter(pool, config, authenticate, mailer) {
   const verification = createSignupVerification(pool,config,mailer);
   const router = Router();
+  router.get('/config', (_req, res) => {
+    ok(res, { googleClientId: config.GOOGLE_CLIENT_ID || null });
+  });
   const limiter = rateLimit({
     windowMs: 15 * 60 * 1000,
     limit: 20,

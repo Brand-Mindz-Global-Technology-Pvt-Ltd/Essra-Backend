@@ -4,6 +4,8 @@ import { z } from "zod";
 import { digest, newToken, safeEqual } from "../security.js";
 import { transaction } from "../db.js";
 import { parse, ok, fail } from "../http.js";
+import { createAdminEmailLogin } from "../adminEmailLogin.js";
+import { createSignupMailer } from "../mail.js";
 
 const publicAdmin = (row) => ({ id: row.id, name: row.name, email: row.email });
 
@@ -37,7 +39,7 @@ export function adminAuthRouter(
   pool,
   config,
   authenticate,
-  { verifyGoogle } = {},
+  { verifyGoogle, mailer = createSignupMailer(config) } = {},
 ) {
   const router = Router();
   const cookie = {
@@ -46,6 +48,50 @@ export function adminAuthRouter(
     sameSite: "lax",
     path: "/",
   };
+  const emailLogin = createAdminEmailLogin(pool, config, mailer);
+  const emailLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 30,
+    standardHeaders: "draft-8",
+    legacyHeaders: false,
+  });
+  router.post("/email/request", emailLimiter, async (req, res) => {
+    const { email } = parse(
+      z
+        .object({
+          email: z
+            .string()
+            .trim()
+            .email()
+            .max(254)
+            .transform((value) => value.toLowerCase()),
+        })
+        .strict(),
+      req.body,
+    );
+    return ok(res, await emailLogin.request(email), 202);
+  });
+  router.post("/email/verify", emailLimiter, async (req, res) => {
+    const { challengeId, otp } = parse(
+      z
+        .object({
+          challengeId: z.string().uuid(),
+          otp: z.string().regex(/^\d{6}$/),
+        })
+        .strict(),
+      req.body,
+    );
+    const result = await emailLogin.verify(
+      challengeId,
+      otp,
+      req.cookies[config.adminCookieName],
+    );
+    res.cookie(config.adminCookieName, result.token, {
+      ...cookie,
+      expires: result.expires,
+    });
+    return ok(res, { admin: result.admin, csrfToken: result.csrfToken });
+  });
   const verify =
     verifyGoogle ||
     (async (credential) => {

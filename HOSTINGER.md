@@ -51,9 +51,9 @@ printing secrets. Deployment success alone does not prove runtime health.
 Admin accounts are stored separately in `admin`; their sessions use
 `admin_sessions` and a separate HttpOnly cookie. Customer sessions never authorize
 admin requests. There is no public admin signup or password login. Only manually
-provisioned active admins can use Google sign-in.
+provisioned active admins can use email OTP sign-in or configured Google sign-in.
 
-Migration 007 and the manual record for steve.code03@gmail.com were applied to the
+Migration 007 and the manual record for essrafoods@gmail.com were applied to the
 configured database during implementation. To provision another approved admin:
 
 ```sh
@@ -65,14 +65,27 @@ Provisioning an existing account preserves its status and linked Google identity
 No customer accounts are copied, deleted, or promoted. ADMIN_EMAILS is obsolete
 and can be removed from hPanel; it no longer grants access.
 
-The login screen is at `/admin` or `/admin/login`. With ADMIN_GOOGLE_CLIENT_ID
-unset, it displays a disabled Google button as requested. To enable it later,
+The login screen is at `/admin` or `/admin/login`. Email sign-in is available now
+using the existing private SMTP settings and OTP_SECRET. Enter
+`essrafoods@gmail.com`, request a code, and verify it to open an admin session.
+Entering an email address alone never authorizes access. Codes expire after ten
+minutes, are hashed in the admin row, allow five incorrect attempts, and cannot
+be reused. Resends require 60 seconds and are limited to five per hour. Migration
+008 adds these fields to admin without adding another table; it has been applied
+to the configured database. Deploy backend and frontend together.
+
+With ADMIN_GOOGLE_CLIENT_ID unset, the separate Google button remains disabled.
+Email login works without a Google Client ID. To enable Google later,
 create a Google OAuth Web Client ID with the actual storefront HTTPS origins,
 set ADMIN_GOOGLE_CLIENT_ID in hPanel and restart Node. No client secret is used
 or exposed to the browser. The backend verifies Google's ID token and binds its
 stable subject to the manually approved admin on first successful sign-in.
 
 GET `/api/v1/admin/auth/config` returns only the public Google client ID or null.
+POST `/api/v1/admin/auth/email/request` accepts `{ "email": "..." }` and returns
+a generic challenge (including when the email is not provisioned). POST
+`/api/v1/admin/auth/email/verify` accepts `{ "challengeId": "...", "otp": "123456" }`.
+Only successful verification creates the eight-hour HttpOnly admin session.
 POST `/api/v1/admin/auth/google` accepts a verified Google credential. GET
 `/api/v1/admin/auth/me` checks the separate admin session; POST
 `/api/v1/admin/auth/logout` requires its admin CSRF token. No tokens are stored in
@@ -108,3 +121,39 @@ migration command against that database again skips it. Deploy the new frontend
 to enable image upload and parent selection. No sample categories are seeded.
 
 Reference: https://www.hostinger.com/support/fix-failed-to-build-application-error-hostinger-node-js/
+
+## Google sign-in configuration
+
+Set both `GOOGLE_CLIENT_ID` (customers) and `ADMIN_GOOGLE_CLIENT_ID` (admins) to
+`453236612707-ubmn30qcm24ogatlkanmi7d0nf9tfihp.apps.googleusercontent.com` in hPanel,
+then restart the backend and deploy the updated frontend. The ignored local .env
+is configured. Public `/api/v1/auth/config` and `/api/v1/admin/auth/config` expose
+only the client ID. This Google Identity Services ID-token flow does not use a
+client secret; do not put one in frontend code or Vite variables.
+
+In Google Cloud Console, add `https://essrafoods.com`,
+`https://www.essrafoods.com`, `http://localhost`, and `http://localhost:5173` as
+Authorized JavaScript origins. For local Google testing, use localhost rather
+than a numeric loopback address. If the consent screen is in testing mode, add
+the intended test accounts. No redirect URI is required for this JavaScript
+callback flow. Existing customer password accounts are not silently linked to
+Google accounts; use the existing password login when linking is required.
+Admins must still have an active record in the separate admin table.
+
+## Contact form delivery
+
+POST `/api/v1/contact` accepts name, email, phone, optional orderId, one of the
+offered subject values, message, and an optional PDF/JPEG/PNG/WebP attachment
+(up to 2 MB, base64 with filename and contentType). This route has a 3 MB JSON
+limit; other endpoints retain 100 KB. Invalid input and mismatched file signatures
+are rejected. Five requests per IP per 15 minutes are allowed.
+
+Set `CONTACT_TO=essrafoods@gmail.com` in hPanel alongside the existing SMTP
+settings. This recipient was requested by the site owner. The ignored local
+backend .env has been configured. If CONTACT_TO is absent, SMTP_FROM is used.
+Customer email is Reply-To, never the delivery recipient. Attachments are sent
+in memory, not saved on the server or in a new database table.
+
+The frontend shows success only after SMTP accepts the email. Restart Node and
+deploy the rebuilt frontend to enable the form in production. No test enquiry
+was sent to the real mailbox during implementation.

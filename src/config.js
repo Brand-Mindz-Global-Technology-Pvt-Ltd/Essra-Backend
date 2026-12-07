@@ -26,6 +26,7 @@ const envSchema = z.object({
   SMTP_USER: z.string().default(""),
   SMTP_PASSWORD: z.string().default(""),
   SMTP_FROM: z.union([z.literal(""),z.string().email()]).default(""),
+  CONTACT_TO: z.union([z.literal(""),z.string().email()]).default(""),
   OTP_SECRET: z.union([z.literal(""),z.string().min(32)]).default(""),
 });
 

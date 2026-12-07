@@ -1,0 +1,9 @@
+ALTER TABLE admin
+  ADD COLUMN login_challenge_id CHAR(36) CHARACTER SET ascii NULL UNIQUE,
+  ADD COLUMN login_otp_hash CHAR(64) CHARACTER SET ascii NULL,
+  ADD COLUMN login_expires_at DATETIME NULL,
+  ADD COLUMN login_attempts TINYINT UNSIGNED NOT NULL DEFAULT 0,
+  ADD COLUMN login_last_sent_at DATETIME NULL,
+  ADD COLUMN login_window_start DATETIME NULL,
+  ADD COLUMN login_send_count TINYINT UNSIGNED NOT NULL DEFAULT 0,
+  ADD COLUMN login_mail_accepted BOOLEAN NOT NULL DEFAULT FALSE;
