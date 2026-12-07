@@ -64,7 +64,7 @@ export function authMiddleware(pool, config) {
     next();
   };
 }
-export function authRouter(pool, config, authenticate, mailer) {
+export function authRouter(pool, config, authenticate, mailer, { verifyGoogleToken } = {}) {
   const verification = createSignupVerification(pool,config,mailer);
   const router = Router();
   router.get('/config', (_req, res) => {
@@ -198,6 +198,8 @@ export function authRouter(pool, config, authenticate, mailer) {
     );
     let payload;
     try {
+      if (verifyGoogleToken) payload = await verifyGoogleToken(credential);
+      else {
       const { OAuth2Client } = await import("google-auth-library");
       const ticket = await new OAuth2Client(
         config.GOOGLE_CLIENT_ID,
@@ -206,6 +208,7 @@ export function authRouter(pool, config, authenticate, mailer) {
         audience: config.GOOGLE_CLIENT_ID,
       });
       payload = ticket.getPayload();
+      }
     } catch {
       fail(
         401,
@@ -213,7 +216,7 @@ export function authRouter(pool, config, authenticate, mailer) {
         "Google sign-in could not be verified.",
       );
     }
-    if (!payload?.email_verified || !payload.email || !payload.sub)
+    if (payload?.email_verified !== true || !payload.email || !payload.sub)
       fail(
         401,
         "INVALID_GOOGLE_CREDENTIAL",
@@ -226,16 +229,24 @@ export function authRouter(pool, config, authenticate, mailer) {
       );
       if (linked.length) return linked[0];
       const [existing] = await connection.execute(
-        "SELECT id FROM users WHERE email=? FOR UPDATE",
+        "SELECT * FROM users WHERE email=? FOR UPDATE",
         [payload.email.toLowerCase()],
       );
-      // Never silently link a local account based solely on a matching email.
-      if (existing.length)
-        fail(
+      if (existing.length) {
+        const account = existing[0];
+        if (!account.active)
+          fail(401, "INVALID_CREDENTIALS", "Account access is unavailable.");
+        // Only Google-authoritative Gmail ownership can link an already verified
+        // local account. A third-party email claim alone is not sufficient.
+        if (!account.email_verified_at || account.google_sub || !payload.email.toLowerCase().endsWith('@gmail.com'))
+          fail(
           409,
           "ACCOUNT_LINK_REQUIRED",
           "Please use your existing username and password.",
         );
+        await connection.execute("UPDATE users SET google_sub=? WHERE id=? AND google_sub IS NULL", [payload.sub, account.id]);
+        return { ...account, google_sub: payload.sub };
+      }
       const created = {
         id: randomUUID(),
         name: (payload.name || payload.email.split("@")[0]).slice(0, 100),

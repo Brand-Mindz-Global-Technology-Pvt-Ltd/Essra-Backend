@@ -125,7 +125,7 @@ Reference: https://www.hostinger.com/support/fix-failed-to-build-application-err
 ## Google sign-in configuration
 
 Set both `GOOGLE_CLIENT_ID` (customers) and `ADMIN_GOOGLE_CLIENT_ID` (admins) to
-`453236612707-ubmn30qcm24ogatlkanmi7d0nf9tfihp.apps.googleusercontent.com` in hPanel,
+`453236612707-qkfgle38r1e72tdlmkfjoaom4o08u7hc.apps.googleusercontent.com` in hPanel,
 then restart the backend and deploy the updated frontend. The ignored local .env
 is configured. Public `/api/v1/auth/config` and `/api/v1/admin/auth/config` expose
 only the client ID. This Google Identity Services ID-token flow does not use a
@@ -136,8 +136,10 @@ In Google Cloud Console, add `https://essrafoods.com`,
 Authorized JavaScript origins. For local Google testing, use localhost rather
 than a numeric loopback address. If the consent screen is in testing mode, add
 the intended test accounts. No redirect URI is required for this JavaScript
-callback flow. Existing customer password accounts are not silently linked to
-Google accounts; use the existing password login when linking is required.
+callback flow. After server-side Google token verification, an existing email-verified Gmail
+customer account can link to its Google subject without creating a duplicate user.
+Unverified local accounts, third-party email claims and conflicting Google
+identities still require the existing password sign-in.
 Admins must still have an active record in the separate admin table.
 
 ## Contact form delivery
@@ -157,3 +159,12 @@ in memory, not saved on the server or in a new database table.
 The frontend shows success only after SMTP accepts the email. Restart Node and
 deploy the rebuilt frontend to enable the form in production. No test enquiry
 was sent to the real mailbox during implementation.
+
+## Google session troubleshooting
+
+Deploy the frontend including public/.htaccess to retain SPA routes and the
+Cross-Origin-Opener-Policy: same-origin-allow-popups header. Google sign-in
+confirms /api/v1/auth/me using the new session cookie before redirecting.
+An unauthenticated /me before sign-in is expected; inspect the POST
+/api/v1/auth/google response to identify a failed login. No credentials or
+ID tokens should be pasted into logs or support messages.
