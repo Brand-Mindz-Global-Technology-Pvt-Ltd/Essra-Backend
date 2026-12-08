@@ -2,6 +2,7 @@ import { createHmac, randomInt, randomUUID } from "node:crypto";
 import { transaction } from "./db.js";
 import { digest, newToken, safeEqual } from "./security.js";
 import { ApiError, fail } from "./http.js";
+import { isAllowedAdminEmail } from "./adminAccess.js";
 
 export function createAdminEmailLogin(pool, config, mailer) {
   const hash = (id, otp) =>
@@ -27,7 +28,7 @@ export function createAdminEmailLogin(pool, config, mailer) {
           [email],
         );
         const row = rows[0];
-        if (!row) return null;
+        if (!row || !isAllowedAdminEmail(row.email)) return null;
         if (
           row.login_last_sent_at &&
           now - new Date(row.login_last_sent_at) < 60000
@@ -92,6 +93,7 @@ export function createAdminEmailLogin(pool, config, mailer) {
         const row = rows[0];
         if (
           !row ||
+          !isAllowedAdminEmail(row.email) ||
           !row.login_otp_hash ||
           !row.login_mail_accepted ||
           new Date(row.login_expires_at) <= new Date()

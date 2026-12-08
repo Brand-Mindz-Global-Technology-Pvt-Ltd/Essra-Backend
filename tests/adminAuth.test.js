@@ -12,7 +12,7 @@ test("admin Google login requires manual provisioning and never uses customer se
   const admin = {
     id: "admin-id",
     name: "Administrator",
-    email: "admin@gmail.com",
+    email: "essrafoods@gmail.com",
     google_sub: null,
     active: 1,
   };
@@ -97,6 +97,12 @@ test("admin Google login requires manual provisioning and never uses customer se
   assert.equal(admin.google_sub, "google-123");
   const headers = { Cookie: cookie.split(";")[0] };
   assert.equal((await fetch(base + "/me", { headers })).status, 200);
+  admin.email = "other-provisioned@gmail.com";
+  payload.email = admin.email;
+  assert.equal((await google()).status, 403);
+  assert.equal((await fetch(base + "/me", { headers })).status, 401);
+  admin.email = "essrafoods@gmail.com";
+  payload.email = admin.email;
   payload.sub = "different-identity";
   assert.equal((await google()).status, 403);
   assert.equal(

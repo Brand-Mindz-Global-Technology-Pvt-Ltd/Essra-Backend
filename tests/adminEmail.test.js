@@ -6,7 +6,7 @@ test("admin email codes are delivered, hashed, limited, consumed once, and never
   const account = {
     id: "approved-admin",
     name: "Admin",
-    email: "admin@example.com",
+    email: "essrafoods@gmail.com",
     active: 1,
     login_attempts: 0,
   };
@@ -70,6 +70,13 @@ test("admin email codes are delivered, hashed, limited, consumed once, and never
   assert.match(delivered, /^\d{6}$/);
   assert.equal(account.login_otp_hash.length, 64);
   assert.ok(!JSON.stringify(challenge).includes(delivered));
+  account.email = "other-provisioned@gmail.com";
+  await assert.rejects(
+    service.verify(challenge.challengeId, delivered),
+    (error) => error.code === "OTP_EXPIRED",
+  );
+  assert.equal(sessionCount, 0);
+  account.email = "essrafoods@gmail.com";
   await assert.rejects(
     service.request(account.email),
     (error) => error.code === "OTP_COOLDOWN",

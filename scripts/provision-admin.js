@@ -3,6 +3,7 @@ import { parseArgs } from "node:util";
 import { z } from "zod";
 import { loadConfig } from "../src/config.js";
 import { createDatabase } from "../src/database.js";
+import { isAllowedAdminEmail } from "../src/adminAccess.js";
 
 const { values } = parseArgs({
   options: { email: { type: "string" }, name: { type: "string" } },
@@ -18,6 +19,8 @@ const input = z
     name: z.string().trim().min(1).max(100),
   })
   .parse(values);
+if (!isAllowedAdminEmail(input.email))
+  throw new Error("Only essrafoods@gmail.com may be provisioned for admin access.");
 const db = createDatabase(loadConfig());
 try {
   const [rows] = await db.execute("SELECT id FROM admin WHERE email=?", [

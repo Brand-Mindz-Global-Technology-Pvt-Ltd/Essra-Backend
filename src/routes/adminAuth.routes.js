@@ -6,6 +6,7 @@ import { transaction } from "../db.js";
 import { parse, ok, fail } from "../http.js";
 import { createAdminEmailLogin } from "../adminEmailLogin.js";
 import { createSignupMailer } from "../mail.js";
+import { isAllowedAdminEmail } from "../adminAccess.js";
 
 const publicAdmin = (row) => ({ id: row.id, name: row.name, email: row.email });
 
@@ -19,7 +20,7 @@ export function adminMiddleware(pool, config) {
        WHERE s.token_hash=? AND s.expires_at>UTC_TIMESTAMP() AND a.active=TRUE`,
       [digest(token)],
     );
-    if (!rows.length)
+    if (!rows.length || !isAllowedAdminEmail(rows[0].email))
       fail(
         401,
         "ADMIN_UNAUTHENTICATED",
@@ -140,7 +141,7 @@ export function adminAuthRouter(
         );
       }
       if (
-        !payload?.email_verified ||
+        payload?.email_verified !== true ||
         !payload.email ||
         !payload.sub ||
         (!payload.email.toLowerCase().endsWith("@gmail.com") && !payload.hd)
@@ -150,6 +151,8 @@ export function adminAuthRouter(
           "INVALID_GOOGLE_CREDENTIAL",
           "Use a verified Gmail or Google Workspace account.",
         );
+      if (!isAllowedAdminEmail(payload.email))
+        fail(403, "ADMIN_NOT_AUTHORIZED", "This Google account is not authorized for admin access.");
       const token = newToken(),
         csrfToken = newToken(),
         expires = new Date(Date.now() + config.SESSION_DAYS * 86400000);

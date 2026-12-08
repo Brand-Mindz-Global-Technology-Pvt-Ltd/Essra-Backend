@@ -13,7 +13,7 @@ test("admin reads require an allowed account, validate pagination, and expose no
       calls.push({ sql, params });
       if (sql.includes("FROM admin_sessions"))
         return [
-          [{ id: "admin", email: "admin@example.com", csrf_token: "csrf" }],
+          [{ id: "admin", email: "essrafoods@gmail.com", csrf_token: "csrf" }],
         ];
       if (sql.includes("COUNT(*)")) return [[{ total: 1 }]];
       return [

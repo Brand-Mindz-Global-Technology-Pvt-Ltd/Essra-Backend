@@ -58,7 +58,7 @@ configured database during implementation. To provision another approved admin:
 
 ```sh
 npm run db:migrate
-npm run admin:provision -- --email approved@gmail.com --name "Administrator"
+npm run admin:provision -- --email essrafoods@gmail.com --name "Administrator"
 ```
 
 Provisioning an existing account preserves its status and linked Google identity.
@@ -168,3 +168,13 @@ confirms /api/v1/auth/me using the new session cookie before redirecting.
 An unauthenticated /me before sign-in is expected; inspect the POST
 /api/v1/auth/google response to identify a failed login. No credentials or
 ID tokens should be pasted into logs or support messages.
+
+## Sole administrator
+
+Only essrafoods@gmail.com is permitted by the backend admin access policy.
+Google ID-token verification and a matching active admin record are required;
+customer sessions cannot authorize admin requests. Email OTP fallback is also
+restricted to this mailbox. Other admin records and existing sessions are denied
+on every protected request, even if a record is accidentally marked active.
+The database was checked and the ESSRA mailbox is provisioned. No additional
+tables or migrations are required.
