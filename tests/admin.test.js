@@ -58,3 +58,37 @@ test("admin reads require an allowed account, validate pagination, and expose no
   const listing = calls.find((call) => call.sql.includes("LIMIT 20 OFFSET 20"));
   assert.deepEqual(listing.params, ["alice", "alice", "alice", 1]);
 });
+
+ test("admin orders read existing records with safe filters and pagination", async (t) => {
+  const calls = [];
+  const pool = { execute: async (sql, params) => {
+    calls.push({sql, params});
+    if (sql.includes('FROM admin_sessions')) return [[{id:'admin',email:'essrafoods@gmail.com',csrf_token:'csrf'}]];
+    if (sql.includes('COUNT(*)')) return [[{total:1}]];
+    if (sql.includes('DISTINCT status')) return [[{status:'pending'}]];
+    return [[{id:'order-uuid',order_number:'ESSRA-001',customer:'Customer',total:'49.90',currency:'EUR',status:'pending',created_at:'2026-12-09T00:00:00.000Z'}]];
+  }};
+  const config = {adminCookieName:'essra_admin_session'};
+  const app = express();
+  app.use(cookieParser());
+  app.use('/admin',adminRouter(pool,config,adminMiddleware(pool,config)));
+  app.use(errorHandler);
+  const server = app.listen(0,'127.0.0.1');
+  await new Promise(resolve=>server.once('listening',resolve));
+  t.after(()=>{server.closeAllConnections();server.close();});
+  const url = `http://127.0.0.1:${server.address().port}/admin/orders`;
+  assert.equal((await fetch(url)).status,401);
+  assert.equal(calls.length,0);
+  const headers = {Cookie:`essra_admin_session=${'a'.repeat(64)}`};
+  assert.equal((await fetch(url+'?pageSize=101',{headers})).status,422);
+  const response=await fetch(url+'?page=2&pageSize=20&search=ESSRA&status=pending',{headers});
+  assert.equal(response.status,200);
+  const {data}=await response.json();
+  assert.equal(data.items[0].number,'ESSRA-001');
+  assert.equal(data.items[0].total,49.9);
+  assert.equal(data.items[0].currency,'EUR');
+  assert.equal(data.total,1);
+  assert.deepEqual(data.statuses,['pending']);
+  assert.equal(data.capabilities.update,false);
+  assert.deepEqual(calls.find(call=>call.sql.includes('LIMIT 20 OFFSET 20')).params,['ESSRA','ESSRA','ESSRA','pending']);
+});

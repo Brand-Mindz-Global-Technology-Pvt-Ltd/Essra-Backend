@@ -14,6 +14,43 @@ export function adminRouter(pool, config, authenticate) {
   const router = Router();
   router.use(authenticate);
   router.use("/categories", categoryRouter(pool));
+  router.get("/orders", async (req, res) => {
+    const { page, pageSize, search, status } = parse(
+      paging.extend({ status: z.string().trim().max(30).default("") }),
+      req.query,
+    );
+    const conditions = [], params = [];
+    if (search) {
+      conditions.push("(LOCATE(?,o.order_number)>0 OR LOCATE(?,u.name)>0 OR LOCATE(?,u.email)>0)");
+      params.push(search, search, search);
+    }
+    if (status) {
+      conditions.push("o.status=?");
+      params.push(status);
+    }
+    const where = conditions.length ? ` WHERE ${conditions.join(" AND ")}` : "";
+    const source = "FROM account_orders o JOIN users u ON u.id=o.user_id";
+    const [[count]] = await pool.execute(`SELECT COUNT(*) total ${source}${where}`, params);
+    const [rows] = await pool.execute(
+      `SELECT o.id,o.order_number,o.total,o.currency,o.created_at,o.status,u.name customer ${source}${where} ORDER BY o.created_at DESC,o.id DESC LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`,
+      params,
+    );
+    const [statuses] = await pool.execute("SELECT DISTINCT status FROM account_orders ORDER BY status");
+    return ok(res, {
+      items: rows.map(row => ({
+        id: row.id,
+        number: row.order_number,
+        customer: row.customer,
+        total: Number(row.total),
+        currency: row.currency,
+        createdAt: row.created_at,
+        status: row.status,
+      })),
+      total: Number(count.total), page, pageSize,
+      statuses: statuses.map(row => row.status),
+      capabilities: { create: false, update: false, delete: false },
+    });
+  });
   router.get("/customers", async (req, res) => {
     const { page, pageSize, search, status } = parse(paging, req.query);
     const conditions = [],
