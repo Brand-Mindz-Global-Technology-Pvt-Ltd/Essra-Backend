@@ -17,12 +17,13 @@ export function adminRouter(pool, config, authenticate) {
   router.get("/orders/:id", async (req, res) => {
     const id = parse(z.string().uuid(), req.params.id);
     const [rows] = await pool.execute(
-      "SELECT o.id,o.order_number,o.status,o.currency,o.total,o.subtotal,o.shipping_amount,o.tax_amount,o.discount_amount,o.payment_status,o.payment_method,o.shipping_address,o.created_at,u.name customer,u.email FROM account_orders o JOIN users u ON u.id=o.user_id WHERE o.id=?",
+      "SELECT o.id,o.order_number,o.status,o.currency,o.total,o.subtotal,o.shipping_amount,o.tax_amount,o.discount_amount,o.payment_status,o.payment_method,o.shipping_address,o.items,o.tracking_number,o.shipped_at,o.delivered_at,o.updated_at,o.created_at,u.name customer,u.email,u.phone FROM account_orders o JOIN users u ON u.id=o.user_id WHERE o.id=?",
       [id],
     );
     if (!rows.length) fail(404, "NOT_FOUND", "Order not found.");
     const row = rows[0];
-    const [items] = await pool.execute("SELECT id,product_name,quantity,unit_price,line_total FROM account_order_items WHERE order_id=? ORDER BY id", [id]);
+    const [items] = await pool.execute("SELECT id,product_id,sku,product_name,quantity,unit_price,line_total FROM account_order_items WHERE order_id=? ORDER BY id", [id]);
+    const legacyItems = typeof row.items === 'string' ? JSON.parse(row.items) : row.items;
     return ok(res, {
       id: row.id, number: row.order_number, invoiceNumber: `INV-${row.order_number}`,
       customer: row.customer, email: row.email, status: row.status, currency: row.currency,
@@ -32,8 +33,9 @@ export function adminRouter(pool, config, authenticate) {
       discount: row.discount_amount == null ? null : Number(row.discount_amount),
       paymentStatus: row.payment_status, paymentMethod: row.payment_method,
       shippingAddress: typeof row.shipping_address === 'string' ? JSON.parse(row.shipping_address) : row.shipping_address,
-      createdAt: row.created_at,
-      items: items.map(item => ({ id: item.id, name: item.product_name, quantity: item.quantity, unitPrice: Number(item.unit_price), lineTotal: Number(item.line_total) })),
+      phone: row.phone, createdAt: row.created_at, updatedAt: row.updated_at,
+      trackingNumber: row.tracking_number, shippedAt: row.shipped_at, deliveredAt: row.delivered_at,
+      items: items.length ? items.map(item => ({ id: item.id, productId: item.product_id, sku: item.sku, name: item.product_name, quantity: item.quantity, unitPrice: Number(item.unit_price), lineTotal: Number(item.line_total) })) : Array.isArray(legacyItems) ? legacyItems : [],
     });
   });
   router.get("/orders", async (req, res) => {
