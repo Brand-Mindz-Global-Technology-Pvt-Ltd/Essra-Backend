@@ -14,6 +14,28 @@ export function adminRouter(pool, config, authenticate) {
   const router = Router();
   router.use(authenticate);
   router.use("/categories", categoryRouter(pool));
+  router.get("/orders/:id", async (req, res) => {
+    const id = parse(z.string().uuid(), req.params.id);
+    const [rows] = await pool.execute(
+      "SELECT o.id,o.order_number,o.status,o.currency,o.total,o.subtotal,o.shipping_amount,o.tax_amount,o.discount_amount,o.payment_status,o.payment_method,o.shipping_address,o.created_at,u.name customer,u.email FROM account_orders o JOIN users u ON u.id=o.user_id WHERE o.id=?",
+      [id],
+    );
+    if (!rows.length) fail(404, "NOT_FOUND", "Order not found.");
+    const row = rows[0];
+    const [items] = await pool.execute("SELECT id,product_name,quantity,unit_price,line_total FROM account_order_items WHERE order_id=? ORDER BY id", [id]);
+    return ok(res, {
+      id: row.id, number: row.order_number, invoiceNumber: `INV-${row.order_number}`,
+      customer: row.customer, email: row.email, status: row.status, currency: row.currency,
+      total: Number(row.total), subtotal: row.subtotal == null ? null : Number(row.subtotal),
+      shipping: row.shipping_amount == null ? null : Number(row.shipping_amount),
+      tax: row.tax_amount == null ? null : Number(row.tax_amount),
+      discount: row.discount_amount == null ? null : Number(row.discount_amount),
+      paymentStatus: row.payment_status, paymentMethod: row.payment_method,
+      shippingAddress: typeof row.shipping_address === 'string' ? JSON.parse(row.shipping_address) : row.shipping_address,
+      createdAt: row.created_at,
+      items: items.map(item => ({ id: item.id, name: item.product_name, quantity: item.quantity, unitPrice: Number(item.unit_price), lineTotal: Number(item.line_total) })),
+    });
+  });
   router.get("/orders", async (req, res) => {
     const { page, pageSize, search, status } = parse(
       paging.extend({ status: z.string().trim().max(30).default("") }),

@@ -4,7 +4,7 @@ import { z } from "zod";
 import { transaction } from "../db.js";
 import { parse, text, ok, fail } from "../http.js";
 
-// Temporary test catalogue: prices are resolved on the server, never from the browser.
+// Current catalogue: prices are resolved on the server, never from the browser.
 const catalogue = {
   "samba-rava": { name: "Samba Rava", price: 199 },
   "murukku-mix": { name: "Murukku Mix", price: 119 },
@@ -21,19 +21,19 @@ const inputSchema = z.object({
   }).strict(),
 }).strict();
 
-export function testOrderRouter(pool) {
+export function orderRouter(pool) {
   const router = Router();
   router.post("/", async (req, res) => {
     const input = parse(inputSchema, req.body);
     const ids = new Set();
     const items = input.items.map(item => {
       const product = Object.hasOwn(catalogue, item.productId) ? catalogue[item.productId] : null;
-      if (!product || ids.has(item.productId)) fail(422, "INVALID_ITEMS", "Choose valid, unique products for this test order.");
+      if (!product || ids.has(item.productId)) fail(422, "INVALID_ITEMS", "Choose valid, unique products for this order.");
       ids.add(item.productId);
       return { productId: item.productId, name: product.name, quantity: item.quantity, unitPrice: product.price, lineTotal: product.price * item.quantity };
     });
     const total = items.reduce((sum, item) => sum + item.lineTotal, 0);
-    const number = `TEST-${input.requestId}`;
+    const number = `ESSRA-${input.requestId}`;
     const order = await transaction(pool, async connection => {
       // Serialize retries for this customer so double clicks cannot create duplicate orders.
       await connection.execute("SELECT id FROM users WHERE id=? FOR UPDATE", [req.user.id]);
@@ -41,7 +41,7 @@ export function testOrderRouter(pool) {
       if (existing.length) return { id: existing[0].id, number: existing[0].order_number };
       const id = randomUUID();
       await connection.execute(
-        "INSERT INTO account_orders(id,user_id,order_number,status,currency,total,subtotal,payment_status,payment_method,shipping_address,items) VALUES(?,?,?,'test','INR',?,?,'unpaid','test',?,?)",
+        "INSERT INTO account_orders(id,user_id,order_number,status,currency,total,subtotal,payment_status,payment_method,shipping_address,items) VALUES(?,?,?,'pending','INR',?,?,'unpaid','cash_on_delivery',?,?)",
         [id, req.user.id, number, total, total, JSON.stringify({ ...input.delivery, recipient: input.delivery.name, line1: input.delivery.address }), JSON.stringify(items)],
       );
       for (const item of items) await connection.execute(
@@ -50,7 +50,7 @@ export function testOrderRouter(pool) {
       );
       return { id, number };
     });
-    return ok(res, { ...order, status: "test", paymentStatus: "unpaid" }, 201);
+    return ok(res, { ...order, status: "pending", paymentStatus: "unpaid" }, 201);
   });
   return router;
 }

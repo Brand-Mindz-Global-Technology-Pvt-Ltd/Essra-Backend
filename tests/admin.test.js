@@ -92,3 +92,26 @@ test("admin reads require an allowed account, validate pagination, and expose no
   assert.equal(data.capabilities.update,false);
   assert.deepEqual(calls.find(call=>call.sql.includes('LIMIT 20 OFFSET 20')).params,['ESSRA','ESSRA','ESSRA','pending']);
 });
+
+test('admin order view fetches private delivery details only behind admin authentication', async t => {
+  const calls=[];
+  const pool={execute:async(sql,params)=>{
+    calls.push({sql,params});
+    if(sql.includes('FROM admin_sessions'))return [[{id:'admin',email:'essrafoods@gmail.com',csrf_token:'csrf'}]];
+    if(sql.includes('FROM account_order_items'))return [[{id:'line',product_name:'Samba Rava',quantity:2,unit_price:'199.00',line_total:'398.00'}]];
+    return [[{id:params[0],order_number:'ESSRA-123',customer:'Customer',email:'customer@example.invalid',status:'pending',currency:'INR',total:'398.00',subtotal:'398.00',payment_method:'cash_on_delivery',payment_status:'unpaid',shipping_address:JSON.stringify({recipient:'Customer',line1:'Example street'})}]];
+  }};
+  const config={adminCookieName:'essra_admin_session'};
+  const app=express();app.use(cookieParser());app.use('/admin',adminRouter(pool,config,adminMiddleware(pool,config)));app.use(errorHandler);
+  const server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.once('listening',resolve));t.after(()=>{server.closeAllConnections();server.close();});
+  const id='11111111-1111-4111-8111-111111111111';
+  const url=`http://127.0.0.1:${server.address().port}/admin/orders/${id}`;
+  assert.equal((await fetch(url)).status,401);assert.equal(calls.length,0);
+  const headers={Cookie:`essra_admin_session=${'a'.repeat(64)}`};
+  assert.equal((await fetch(url.replace(id,'invalid'),{headers})).status,422);
+  const response=await fetch(url,{headers});assert.equal(response.status,200);
+  const {data}=await response.json();assert.equal(data.invoiceNumber,'INV-ESSRA-123');
+  assert.equal(data.paymentMethod,'cash_on_delivery');assert.equal(data.shippingAddress.line1,'Example street');
+  assert.equal(data.items[0].lineTotal,398);assert.equal(data.tax,null);
+  assert.deepEqual(calls.find(call=>call.sql.includes('WHERE o.id=?')).params,[id]);
+});
