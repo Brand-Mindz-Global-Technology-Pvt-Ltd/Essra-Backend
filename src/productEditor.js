@@ -4,6 +4,7 @@ export const productEditorSections = [
  {id:'packages',label:'Product details: package options',description:'The pack weight becomes a package-size button. Products sharing a family become selectable pack options, each with its own price.'},
  {id:'badges',label:'Product details: preparation & recipe badges',description:'These are the two maroon cards below the purchase buttons. Leave minutes or recipe text blank to hide the corresponding card.'},
  {id:'delivery',label:'Product details: delivery messages',description:'These messages appear with the truck and parcel icons above the maroon cards. Blank messages are hidden.'},
+ {id:'knowledge',label:'Product details: All You Need to Know',description:'Manage the four tabs below the product gallery. Enter verified pack information only. Ingredient photos appear as circles; declaration, source and allergens appear in the side panel.'},
  {id:'settings',label:'Catalogue settings',description:'Control the product URL, category, availability and display order.'},
 ];
 export function productEditorFields(categories){
@@ -23,6 +24,7 @@ export function productEditorFields(categories){
   text('recipeLabel','Recipe card text (optional)','badges',{placeholder:'One Pot Recipe',hint:'Shown beside the cooking-pot icon on the second maroon card. Leave blank to hide it.'}),
   text('deliveryText','Delivery estimate (optional)','delivery',{placeholder:'Estimated delivery: 2-3 working days across Germany',hint:'Shown beside the truck icon.'}),
   text('shippingText','Shipping message (optional)','delivery',{placeholder:'Free shipping on orders over \u20ac49',hint:'Shown beside the parcel icon. Enter the offer that applies to this product; blank hides the line.'}),
+  {name:'knowledge',label:'Ingredients, nutrition, preparation & product information',section:'knowledge',type:'productKnowledge'},
   text('slug','Product URL slug','settings',{required:true,hint:'Used in /products/your-slug.'}),
   {name:'categoryId',label:'Category (optional)',section:'settings',type:'select',options:categories.map(c=>({value:c.id,label:c.name}))},
   ...[['status','Visibility',['Active','Inactive']],['availability','Availability',['In Stock','Out of Stock']],['tone','Home card colour',['sage','peach','sand','rose']]].map(([name,label,options])=>({name,label,section:'settings',type:'select',required:true,defaultValue:options[0],options:options.map(value=>({value,label:value}))})),
