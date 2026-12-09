@@ -53,6 +53,7 @@ export function createApp({ pool, config, logRequests = true, mailer = createSig
     }),
   );
   app.use('/api/v1/contact', express.json({ limit: '3mb' }));
+  app.use("/api/v1/admin/products", express.json({ limit: "2mb" }));
   app.use(express.json({ limit: "100kb" }));
   app.use(cookieParser());
   app.use(
