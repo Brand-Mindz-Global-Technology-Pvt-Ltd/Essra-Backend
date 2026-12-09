@@ -7,12 +7,13 @@ import { parse, ok, fail } from "../http.js";
 import { createAdminEmailLogin } from "../adminEmailLogin.js";
 import { createSignupMailer } from "../mail.js";
 import { isAllowedAdminEmail } from "../adminAccess.js";
+import { sessionCookieName, sessionCookieOptions } from '../sessionCookies.js';
 
 const publicAdmin = (row) => ({ id: row.id, name: row.name, email: row.email });
 
 export function adminMiddleware(pool, config) {
   return async (req, res, next) => {
-    const token = req.cookies[config.adminCookieName];
+    const token = req.cookies[sessionCookieName(config, req, true)];
     if (!token || !/^[a-f0-9]{64}$/.test(token))
       fail(401, "ADMIN_UNAUTHENTICATED", "Please sign in to the admin panel.");
     const [rows] = await pool.execute(
@@ -43,12 +44,7 @@ export function adminAuthRouter(
   { verifyGoogle, mailer = createSignupMailer(config) } = {},
 ) {
   const router = Router();
-  const cookie = {
-    httpOnly: true,
-    secure: config.production,
-    sameSite: "lax",
-    path: "/",
-  };
+  const cookie = req => sessionCookieOptions(config, req);
   const emailLogin = createAdminEmailLogin(pool, config, mailer);
   const emailLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
@@ -85,10 +81,10 @@ export function adminAuthRouter(
     const result = await emailLogin.verify(
       challengeId,
       otp,
-      req.cookies[config.adminCookieName],
+      req.cookies[sessionCookieName(config, req, true)],
     );
-    res.cookie(config.adminCookieName, result.token, {
-      ...cookie,
+    res.cookie(sessionCookieName(config, req, true), result.token, {
+      ...cookie(req),
       expires: result.expires,
     });
     return ok(res, { admin: result.admin, csrfToken: result.csrfToken });
@@ -175,10 +171,10 @@ export function adminAuthRouter(
           "UPDATE admin SET google_sub=?,last_login_at=UTC_TIMESTAMP() WHERE id=?",
           [payload.sub, account.id],
         );
-        if (req.cookies[config.adminCookieName])
+        if (req.cookies[sessionCookieName(config, req, true)])
           await connection.execute(
             "DELETE FROM admin_sessions WHERE token_hash=?",
-            [digest(req.cookies[config.adminCookieName])],
+            [digest(req.cookies[sessionCookieName(config, req, true)])],
           );
         await connection.execute(
           "DELETE FROM admin_sessions WHERE admin_id=? AND expires_at<=UTC_TIMESTAMP()",
@@ -199,15 +195,15 @@ export function adminAuthRouter(
         );
         return publicAdmin(account);
       });
-      res.cookie(config.adminCookieName, token, { ...cookie, expires });
+      res.cookie(sessionCookieName(config, req, true), token, { ...cookie(req), expires });
       return ok(res, { admin, csrfToken });
     },
   );
   router.post("/logout", authenticate, async (req, res) => {
     await pool.execute("DELETE FROM admin_sessions WHERE token_hash=?", [
-      digest(req.cookies[config.adminCookieName]),
+      digest(req.cookies[sessionCookieName(config, req, true)]),
     ]);
-    res.clearCookie(config.adminCookieName, cookie);
+    res.clearCookie(sessionCookieName(config, req, true), cookie(req));
     res.status(204).end();
   });
   return router;

@@ -17,6 +17,7 @@ const envSchema = z.object({
   DB_POOL_SIZE: z.coerce.number().int().min(1).max(50).default(10),
   DB_SSL: z.enum(["true", "false"]).default("false"),
   CORS_ORIGINS: z.string().min(1),
+  LOCAL_BROWSER_ORIGINS: z.string().default('http://127.0.0.1:5173,http://localhost:5173'),
   TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(5).default(0),
   SESSION_DAYS: z.coerce.number().int().min(1).max(30).default(7),
   GOOGLE_CLIENT_ID: z.string().default(""),
@@ -68,6 +69,12 @@ export function loadConfig(
       throw new Error("Production CORS origins require HTTPS");
     return url.origin;
   });
+  // Explicit loopback development sites only. This never accepts arbitrary HTTP
+  // origins, LAN addresses, wildcard hosts or other local ports.
+  config.localBrowserOrigins = config.LOCAL_BROWSER_ORIGINS.split(',').map(value=>value.trim()).filter(Boolean);
+  const allowedLocal = new Set(['http://127.0.0.1:5173','http://localhost:5173']);
+  if(config.localBrowserOrigins.some(origin=>!allowedLocal.has(origin))) throw new Error('LOCAL_BROWSER_ORIGINS only supports the approved loopback development origins');
+  config.origins = [...new Set([...config.origins,...config.localBrowserOrigins])];
   config.production = config.NODE_ENV === "production";
   config.cookieName = config.production
     ? "__Host-essra_session"

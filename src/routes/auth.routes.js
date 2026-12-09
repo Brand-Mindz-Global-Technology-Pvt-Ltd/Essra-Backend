@@ -11,6 +11,7 @@ import {
 import { parse, text, ok, fail } from "../http.js";
 import { transaction } from "../db.js";
 import { createSignupVerification } from "../signupVerification.js";
+import { sessionCookieName, sessionCookieOptions } from '../sessionCookies.js';
 
 const email = z
   .string()
@@ -40,7 +41,7 @@ const publicUser = (user) => ({
 
 export function authMiddleware(pool, config) {
   return async (req, res, next) => {
-    const token = req.cookies[config.cookieName];
+    const token = req.cookies[sessionCookieName(config, req)];
     if (!token || !/^[a-f0-9]{64}$/.test(token))
       fail(401, "UNAUTHENTICATED", "Please log in.");
     const [rows] = await pool.execute(
@@ -84,12 +85,7 @@ export function authRouter(pool, config, authenticate, mailer, { verifyGoogleTok
         },
       }),
   });
-  const cookie = {
-    httpOnly: true,
-    secure: config.production,
-    sameSite: "lax",
-    path: "/",
-  };
+  const cookie = req => sessionCookieOptions(config, req);
 
   async function createSession(req, res, user, status = 200, createUser) {
     const token = newToken(),
@@ -102,9 +98,9 @@ export function authRouter(pool, config, authenticate, mailer, { verifyGoogleTok
       await connection.execute("SELECT id FROM users WHERE id=? FOR UPDATE", [
         user.id,
       ]);
-      if (req.cookies[config.cookieName])
+      if (req.cookies[sessionCookieName(config, req)])
         await connection.execute("DELETE FROM sessions WHERE token_hash=?", [
-          digest(req.cookies[config.cookieName]),
+          digest(req.cookies[sessionCookieName(config, req)]),
         ]);
       await connection.execute(
         "DELETE FROM sessions WHERE user_id=? AND expires_at<=UTC_TIMESTAMP()",
@@ -124,7 +120,7 @@ export function authRouter(pool, config, authenticate, mailer, { verifyGoogleTok
       );
     });
     if(rejection) fail(rejection.status,rejection.code,rejection.message);
-    res.cookie(config.cookieName, token, { ...cookie, expires });
+    res.cookie(sessionCookieName(config, req), token, { ...cookie(req), expires });
     return ok(
       res,
       { user: publicUser(user), csrfToken, expiresAt: expires.toISOString() },
@@ -280,7 +276,7 @@ export function authRouter(pool, config, authenticate, mailer, { verifyGoogleTok
     await pool.execute("DELETE FROM sessions WHERE token_hash=?", [
       req.user.token_hash,
     ]);
-    res.clearCookie(config.cookieName, cookie);
+    res.clearCookie(sessionCookieName(config, req), cookie(req));
     return res.status(204).end();
   });
   return router;

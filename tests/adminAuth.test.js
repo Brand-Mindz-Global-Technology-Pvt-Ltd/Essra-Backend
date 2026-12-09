@@ -23,6 +23,7 @@ test("admin Google login requires manual provisioning and never uses customer se
     adminCookieName: "__Host-essra_admin_session",
     production: true,
     SESSION_DAYS: 7,
+    localBrowserOrigins:['http://127.0.0.1:5173'],
   };
   const execute = async (sql, params = []) => {
     assert.doesNotMatch(sql, /\busers\b|\bFROM sessions\b|\bINTO sessions\b/);
@@ -65,10 +66,10 @@ test("admin Google login requires manual provisioning and never uses customer se
     server.close();
   });
   const base = `http://127.0.0.1:${server.address().port}/auth`;
-  const google = () =>
+  const google = (origin) =>
     fetch(base + "/google", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json",...(origin?{Origin:origin}:{}) },
       body: JSON.stringify({ credential: "test-token" }),
     });
   assert.equal(
@@ -119,6 +120,20 @@ test("admin Google login requires manual provisioning and never uses customer se
     204,
   );
   assert.equal((await fetch(base + "/me", { headers })).status, 401);
+  payload.sub='google-123';
+  const local=await google('http://127.0.0.1:5173');
+  assert.equal(local.status,200);
+  const localBody=await local.json();
+  const localCookie=local.headers.get('set-cookie');
+  assert.match(localCookie,/^__Host-essra_local_admin_session=/);
+  for(const protection of ['HttpOnly','Secure','SameSite=None','Partitioned'])assert.ok(localCookie.includes(protection),protection);
+  const localHeaders={Origin:'http://127.0.0.1:5173',Cookie:localCookie.split(';')[0]};
+  assert.equal((await fetch(base+'/me',{headers:localHeaders})).status,200);
+  assert.equal((await fetch(base+'/me',{headers:{Cookie:localHeaders.Cookie}})).status,401);
+  assert.equal((await fetch(base+'/logout',{method:'POST',headers:localHeaders})).status,403);
+  const localLogout=await fetch(base+'/logout',{method:'POST',headers:{...localHeaders,'X-CSRF-Token':localBody.data.csrfToken}});
+  assert.equal(localLogout.status,204);
+  assert.match(localLogout.headers.get('set-cookie'),/Partitioned/);
   config.ADMIN_GOOGLE_CLIENT_ID = "";
   assert.equal((await google()).status, 503);
 });

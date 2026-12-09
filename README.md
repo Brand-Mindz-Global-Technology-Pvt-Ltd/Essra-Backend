@@ -4,6 +4,16 @@ Node.js/Express and MySQL backend for customer and admin authentication, session
 
 ## API ownership
 
+The frontend calls the live HTTPS API directly, including local development.
+`LOCAL_BROWSER_ORIGINS` defaults to `http://127.0.0.1:5173,http://localhost:5173`;
+set it to an empty string to disable local browser access. The separate loopback
+allowlist rejects other ports, LAN addresses and wildcard origins. Normal
+production CORS origins still require HTTPS. Local sign-ins use separate
+`__Host-essra_local_session` and `__Host-essra_local_admin_session` cookies with
+HttpOnly, Secure, SameSite=None and Partitioned. Live storefront sessions keep
+their existing names and SameSite=Lax. Session and CSRF checks apply to both.
+Switching from the old Vite proxy requires signing in again.
+
 `src/app.js` mounts the API routes. Implement or change endpoints in `src/routes/`:
 
 | API area | Backend file |

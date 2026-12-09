@@ -19,7 +19,7 @@ test('verified Gmail links the existing verified customer and creates a usable s
   };
   const connection = { execute, beginTransaction: async () => {}, commit: async () => {}, rollback: async () => {}, release() {} };
   const pool = { execute, getConnection: async () => connection };
-  const config = { GOOGLE_CLIENT_ID: 'web-client.apps.googleusercontent.com', cookieName: '__Host-essra_session', production: true, SESSION_DAYS: 7 };
+  const config = { GOOGLE_CLIENT_ID: 'web-client.apps.googleusercontent.com', cookieName: '__Host-essra_session', production: true, SESSION_DAYS: 7, localBrowserOrigins:['http://127.0.0.1:5173'] };
   const app = express();
   app.use(express.json(), cookieParser());
   app.use('/auth', authRouter(pool, config, authMiddleware(pool, config), {}, { verifyGoogleToken: async () => payload }));
@@ -28,7 +28,7 @@ test('verified Gmail links the existing verified customer and creates a usable s
   await new Promise((resolve) => server.once('listening', resolve));
   t.after(() => new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); }));
   const base = `http://127.0.0.1:${server.address().port}/auth`;
-  const login = () => fetch(`${base}/google`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ credential: 'test-only-token' }) });
+  const login = (origin) => fetch(`${base}/google`, { method: 'POST', headers: { 'Content-Type': 'application/json',...(origin?{Origin:origin}:{}) }, body: JSON.stringify({ credential: 'test-only-token' }) });
   const response = await login();
   assert.equal(response.status, 200);
   const data = (await response.json()).data;
@@ -44,6 +44,14 @@ test('verified Gmail links the existing verified customer and creates a usable s
   const me = await fetch(`${base}/me`, { headers: { Cookie: cookie.split(';')[0] } });
   assert.equal(me.status, 200);
   assert.equal((await me.json()).data.user.id, user.id);
+  const localResponse=await login('http://127.0.0.1:5173');
+  assert.equal(localResponse.status,200);
+  const localCookie=localResponse.headers.get('set-cookie');
+  assert.match(localCookie,/^__Host-essra_local_session=/);
+  for(const protection of ['HttpOnly','Secure','SameSite=None','Partitioned'])assert.ok(localCookie.includes(protection),protection);
+  const localHeaders={Origin:'http://127.0.0.1:5173',Cookie:localCookie.split(';')[0]};
+  assert.equal((await fetch(`${base}/me`,{headers:localHeaders})).status,200);
+  assert.equal((await fetch(`${base}/me`,{headers:{Cookie:localCookie.split(';')[0]}})).status,401);
   for (const scenario of ['third-party', 'unverified-local', 'different-google', 'unverified-google']) {
     user.google_sub = scenario === 'different-google' ? 'other-google-sub' : null;
     user.email = scenario === 'third-party' ? 'customer@example.com' : 'customer@gmail.com';
