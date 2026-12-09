@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { parse, text, ok, fail } from "../http.js";
 import { transaction } from "../db.js";
+import { testOrderRouter } from "./testOrder.routes.js";
 
 const phone = text(30).refine(value => /^\+?[\d ().-]+$/.test(value) && value.replace(/\D/g, "").length >= 7 && value.replace(/\D/g, "").length <= 15, "Enter a valid phone number.");
 const addressSchema = z.object({ label: text(40), recipient: text(100), phone, line1: text(200), line2: z.string().trim().max(200).default(""), city: text(100), region: text(100), postalCode: text(20), country: text(100), isDefault: z.boolean().default(false) }).strict();
@@ -41,6 +42,7 @@ export function decodeAvatar(value) {
 export function accountRouter(pool, authenticate) {
   const router = Router();
   router.use(authenticate);
+  router.use("/test-orders", testOrderRouter(pool));
   router.get("/", async (req, res) => {
     const [[users], [addresses]] = await Promise.all([
       pool.execute("SELECT id,name,username,email,phone,created_at,avatar_data,avatar_mime FROM users WHERE id=?", [req.user.id]),

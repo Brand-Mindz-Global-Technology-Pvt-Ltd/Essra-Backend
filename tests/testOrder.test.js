@@ -1,0 +1,46 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import express from 'express';
+import { accountRouter } from '../src/routes/account.routes.js';
+import { errorHandler } from '../src/http.js';
+
+test('test orders use server prices, atomic writes and idempotent customer-scoped retries', async t => {
+  const calls = []; let saved = null; let commits = 0; let rollback = 0;
+  const connection = {
+    beginTransaction: async () => {}, commit: async () => { commits++; },
+    rollback: async () => { rollback++; }, release() {},
+    execute: async (sql, params) => {
+      calls.push({ sql, params });
+      if (sql.startsWith('SELECT id,order_number')) return [saved ? [saved] : []];
+      if (sql.startsWith('INSERT INTO account_orders')) saved = {id:params[0],order_number:params[2]};
+      return [[]];
+    },
+  };
+  const app = express(); app.use(express.json());
+  app.use('/account', accountRouter({getConnection:async()=>connection}, (req,res,next) => {
+    if (!req.headers.authorization) return res.sendStatus(401);
+    req.user={id:'customer-id'}; next();
+  })); app.use(errorHandler);
+  const server=app.listen(0,'127.0.0.1');
+  await new Promise(resolve=>server.once('listening',resolve));
+  t.after(()=>{server.closeAllConnections();server.close();});
+  const url=`http://127.0.0.1:${server.address().port}/account/test-orders`;
+  const body={requestId:'11111111-1111-4111-8111-111111111111',items:[{productId:'samba-rava',quantity:2}],delivery:{name:'Test Customer',email:'test@example.invalid',phone:'+4915112345678',address:'Test street',city:'Berlin',region:'Berlin',postalCode:'10115',country:'Germany'}};
+  const post=(input,authenticated=true)=>fetch(url,{method:'POST',headers:{'Content-Type':'application/json',...(authenticated?{Authorization:'test'}:{})},body:JSON.stringify(input)});
+  assert.equal((await post(body,false)).status,401);
+  assert.equal(calls.length,0);
+  assert.equal((await post({...body,items:[{productId:'unknown',quantity:1}]})).status,422);
+  assert.equal((await post({...body,items:[{productId:'samba-rava',quantity:1,price:1}]})).status,422);
+  const first=await post(body); assert.equal(first.status,201);
+  const data=(await first.json()).data;
+  assert.equal(data.status,'test'); assert.equal(data.paymentStatus,'unpaid');
+  const insert=calls.find(call=>call.sql.startsWith('INSERT INTO account_orders'));
+  assert.equal(insert.params[1],'customer-id'); assert.equal(insert.params[3],398);
+  assert.match(insert.sql,/'test','INR'/);
+  const retry=await post(body); assert.equal((await retry.json()).data.id,data.id);
+  assert.equal(calls.filter(call=>call.sql.startsWith('INSERT INTO account_orders')).length,1);
+  assert.equal(commits,2);
+  saved=null;
+  connection.execute=async()=>{throw new Error('write failed');};
+  assert.equal((await post(body)).status,500); assert.equal(rollback,1);
+});

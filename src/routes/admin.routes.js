@@ -107,13 +107,13 @@ export function adminRouter(pool, config, authenticate) {
     );
     // Keep different currencies separate rather than adding incompatible amounts.
     const [totals] = await pool.execute(
-      "SELECT currency,SUM(total) revenue FROM account_orders WHERE created_at>=DATE_SUB(UTC_TIMESTAMP(),INTERVAL ? DAY) AND status<>'cancelled' GROUP BY currency",
+      "SELECT currency,SUM(total) revenue FROM account_orders WHERE created_at>=DATE_SUB(UTC_TIMESTAMP(),INTERVAL ? DAY) AND status NOT IN ('cancelled','test') GROUP BY currency",
       [days],
     );
     const currency = totals.length === 1 ? totals[0].currency : null;
     const [sales] = currency
       ? await pool.execute(
-          "SELECT DATE_FORMAT(created_at,'%Y-%m-%d') label,SUM(total) revenue FROM account_orders WHERE created_at>=DATE_SUB(UTC_TIMESTAMP(),INTERVAL ? DAY) AND status<>'cancelled' AND currency=? GROUP BY label ORDER BY label",
+          "SELECT DATE_FORMAT(created_at,'%Y-%m-%d') label,SUM(total) revenue FROM account_orders WHERE created_at>=DATE_SUB(UTC_TIMESTAMP(),INTERVAL ? DAY) AND status NOT IN ('cancelled','test') AND currency=? GROUP BY label ORDER BY label",
           [days, currency],
         )
       : [[]];
