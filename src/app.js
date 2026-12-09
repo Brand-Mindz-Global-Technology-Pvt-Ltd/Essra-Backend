@@ -11,6 +11,7 @@ import { adminRouter } from "./routes/admin.routes.js";
 import { adminMiddleware, adminAuthRouter } from "./routes/adminAuth.routes.js";
 import { createSignupMailer } from "./mail.js";
 import { contactRouter } from "./routes/contact.routes.js";
+import { productRouter } from './routes/product.routes.js';
 
 export function createApp({ pool, config, logRequests = true, mailer = createSignupMailer(config) }) {
   const app = express();
@@ -103,6 +104,7 @@ export function createApp({ pool, config, logRequests = true, mailer = createSig
     next();
   });
   app.use("/api/v1/auth", authRouter(pool, config, authenticate, mailer));
+  app.use('/api/v1/catalog/products',productRouter(pool,{publicRead:true}));
   app.use('/api/v1/contact', contactRouter(mailer));
   app.use("/api/v1/account", accountRouter(pool, authenticate));
   const authenticateAdmin = adminMiddleware(pool, config);

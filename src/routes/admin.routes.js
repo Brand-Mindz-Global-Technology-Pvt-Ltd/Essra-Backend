@@ -2,6 +2,7 @@ import { Router } from "express";
 import { z } from "zod";
 import { parse, ok, fail } from "../http.js";
 import { categoryRouter } from "./category.routes.js";
+import { productRouter } from './product.routes.js';
 
 const paging = z.object({
   page: z.coerce.number().int().min(1).max(100000).default(1),
@@ -14,6 +15,7 @@ export function adminRouter(pool, config, authenticate) {
   const router = Router();
   router.use(authenticate);
   router.use("/categories", categoryRouter(pool));
+  router.use('/products',productRouter(pool));
   router.get("/orders/:id", async (req, res) => {
     const id = parse(z.string().uuid(), req.params.id);
     const [rows] = await pool.execute(
@@ -22,7 +24,7 @@ export function adminRouter(pool, config, authenticate) {
     );
     if (!rows.length) fail(404, "NOT_FOUND", "Order not found.");
     const row = rows[0];
-    const [items] = await pool.execute("SELECT id,product_id,sku,product_name,quantity,unit_price,line_total FROM account_order_items WHERE order_id=? ORDER BY id", [id]);
+    const [items] = await pool.execute("SELECT i.id,i.product_id,i.sku,i.product_name,i.quantity,i.unit_price,i.line_total,p.image,p.weight FROM account_order_items i LEFT JOIN products p ON p.id=i.product_id WHERE i.order_id=? ORDER BY i.id", [id]);
     const legacyItems = typeof row.items === 'string' ? JSON.parse(row.items) : row.items;
     return ok(res, {
       id: row.id, number: row.order_number, invoiceNumber: `INV-${row.order_number}`,
@@ -35,7 +37,7 @@ export function adminRouter(pool, config, authenticate) {
       shippingAddress: typeof row.shipping_address === 'string' ? JSON.parse(row.shipping_address) : row.shipping_address,
       phone: row.phone, createdAt: row.created_at, updatedAt: row.updated_at,
       trackingNumber: row.tracking_number, shippedAt: row.shipped_at, deliveredAt: row.delivered_at,
-      items: items.length ? items.map(item => ({ id: item.id, productId: item.product_id, sku: item.sku, name: item.product_name, quantity: item.quantity, unitPrice: Number(item.unit_price), lineTotal: Number(item.line_total) })) : Array.isArray(legacyItems) ? legacyItems : [],
+      items: items.length ? items.map(item => ({ id: item.id, productId: item.product_id, sku: item.sku, name: item.product_name, image:item.image,weight:item.weight,quantity: item.quantity, unitPrice: Number(item.unit_price), lineTotal: Number(item.line_total) })) : Array.isArray(legacyItems) ? legacyItems : [],
     });
   });
   router.get("/orders", async (req, res) => {
@@ -129,6 +131,7 @@ export function adminRouter(pool, config, authenticate) {
     const [[orders]] = await pool.execute(
       "SELECT COUNT(*) total FROM account_orders",
     );
+    const [[products]] = await pool.execute('SELECT COUNT(*) total FROM products');
     // Keep different currencies separate rather than adding incompatible amounts.
     const [totals] = await pool.execute(
       "SELECT currency,SUM(total) revenue FROM account_orders WHERE created_at>=DATE_SUB(UTC_TIMESTAMP(),INTERVAL ? DAY) AND status NOT IN ('cancelled','test') GROUP BY currency",
@@ -157,7 +160,7 @@ export function adminRouter(pool, config, authenticate) {
                 ? Number(totals[0].revenue)
                 : null,
         },
-        products: { value: null },
+        products: { value: Number(products.total) },
       },
       sales: sales.map((row) => ({
         label: row.label,

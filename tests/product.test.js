@@ -1,0 +1,43 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import express from 'express';
+import { productRouter,productInput } from '../src/routes/product.routes.js';
+import { adminRouter } from '../src/routes/admin.routes.js';
+import { errorHandler } from '../src/http.js';
+const input={name:'New Rice Flour',slug:'new-rice-flour',description:'Fine rice flour',image:'https://example.com/flour.webp',price:125.5,originalPrice:150,weight:'500g',bestSeller:true,customerFavorite:true,newArrival:true};
+test('products validate prices, images and independent home tabs',()=>{
+ const parsed=productInput.parse(input);assert.equal(parsed.bestSeller,true);assert.equal(parsed.customerFavorite,true);assert.equal(parsed.newArrival,true);
+ for(const invalid of [{price:-1},{originalPrice:20},{image:'javascript:alert(1)'},{bestSeller:'true'},{price:1.123}])assert.equal(productInput.safeParse({...input,...invalid}).success,false);
+});
+test('admin product CRUD and public reads share persisted records without publishing inactive products',async t=>{
+ let rows=[];const calls=[];
+ const pool={execute:async(sql,params=[])=>{
+  calls.push({sql,params});
+  if(sql.startsWith('INSERT INTO products')||sql.startsWith('UPDATE products')){
+   const [name,slug,description,image,category_id,price,original_price,weight,tone,active,in_stock,best_seller,customer_favorite,new_arrival,sort_order,id]=params;
+   rows=[{id,name,slug,description,image,category_id,price,original_price,weight,tone,active,in_stock,best_seller,customer_favorite,new_arrival,sort_order}];return [{affectedRows:1}];
+  }
+  if(sql.startsWith('DELETE')){rows=[];return [{affectedRows:1}];}
+  if(sql.startsWith('SELECT id,name FROM category'))return [[]];
+  if(sql.startsWith('SELECT id FROM products'))return [rows.filter(row=>row.id===params[0])];
+  const visible=sql.includes('p.active=1')?rows.filter(row=>row.active):rows;
+  if(sql.includes('COUNT(*)'))return [[{total:visible.length}]];
+  return [visible];
+ }};
+ const app=express();app.use(express.json());app.use('/admin',adminRouter(pool,{},(req,res,next)=>req.headers.authorization?next():res.sendStatus(401)));app.use('/catalog/products',productRouter(pool,{publicRead:true}));app.use(errorHandler);
+ const server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.once('listening',resolve));t.after(()=>{server.closeAllConnections();server.close();});
+ const base=`http://127.0.0.1:${server.address().port}`;
+ const send=(path,method,body)=>fetch(base+path,{method,headers:{Authorization:'admin','Content-Type':'application/json'},body:JSON.stringify(body)});
+ assert.equal((await fetch(base+'/admin/products')).status,401);assert.equal(calls.length,0);
+ const created=await send('/admin/products','POST',input);assert.equal(created.status,201);const id=(await created.json()).data.id;
+ const listing=await fetch(base+'/catalog/products?page=1&pageSize=100');const data=(await listing.json()).data;
+ assert.equal(data.items[0].price,125.5);assert.deepEqual(data.items[0].tabs,['best-sellers','favourites','new-arrivals']);
+ assert.equal(data.capabilities,undefined);
+ const adminData=(await (await send('/admin/products','GET')).json()).data;
+ assert.deepEqual(adminData.fields.filter(field=>field.type==='checkbox').map(field=>field.label),['Best Sellers','Customer Favorites','New Arrivals']);
+ assert.equal((await send('/admin/products/'+id,'PATCH',{...input,status:'Inactive',customerFavorite:false})).status,200);
+ assert.equal((await (await fetch(base+'/catalog/products')).json()).data.total,0);
+ assert.equal((await send('/catalog/products','POST',input)).status,404);
+ assert.equal((await send('/admin/products/'+id,'DELETE')).status,204);
+ assert.equal(rows.length,0);
+});

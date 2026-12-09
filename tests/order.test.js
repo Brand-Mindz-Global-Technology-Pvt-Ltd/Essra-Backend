@@ -12,6 +12,7 @@ test('cash on delivery orders use server prices, atomic writes and idempotent cu
     execute: async (sql, params) => {
       calls.push({ sql, params });
       if (sql.startsWith('SELECT id,order_number')) return [saved ? [saved] : []];
+      if (sql.startsWith('SELECT p.id')) return [[{id:'samba-rava',name:'Samba Rava',price:'199.00',active:1,in_stock:1}]];
       if (sql.startsWith('INSERT INTO account_orders')) saved = {id:params[0],order_number:params[2]};
       return [[]];
     },
@@ -29,8 +30,10 @@ test('cash on delivery orders use server prices, atomic writes and idempotent cu
   const post=(input,authenticated=true)=>fetch(url,{method:'POST',headers:{'Content-Type':'application/json',...(authenticated?{Authorization:'test'}:{})},body:JSON.stringify(input)});
   assert.equal((await post(body,false)).status,401);
   assert.equal(calls.length,0);
-  assert.equal((await post({...body,items:[{productId:'unknown',quantity:1}]})).status,422);
+  assert.equal((await post({...body,items:[{productId:'unknown',quantity:1}]})).status,409);
   assert.equal((await post({...body,items:[{productId:'samba-rava',quantity:1,price:1}]})).status,422);
+  const changed=await post({...body,expectedTotal:1});assert.equal(changed.status,409);assert.equal((await changed.json()).error.code,'PRICE_CHANGED');
+  assert.equal(calls.some(call=>call.sql.startsWith('INSERT INTO account_orders')),false);
   const first=await post(body); assert.equal(first.status,201);
   const data=(await first.json()).data;
   assert.equal(data.status,'pending'); assert.equal(data.paymentStatus,'unpaid');
@@ -42,5 +45,5 @@ test('cash on delivery orders use server prices, atomic writes and idempotent cu
   assert.equal(commits,2);
   saved=null;
   connection.execute=async()=>{throw new Error('write failed');};
-  assert.equal((await post(body)).status,500); assert.equal(rollback,1);
+  assert.equal((await post(body)).status,500); assert.equal(rollback,3);
 });
