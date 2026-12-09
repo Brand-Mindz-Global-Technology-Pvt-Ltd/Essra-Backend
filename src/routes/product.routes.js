@@ -8,6 +8,7 @@ const row = z.object({label:z.string().trim().min(1).max(150),value:z.string().t
 export const knowledgeInput=z.object({
  ingredients:z.array(z.object({name:z.string().trim().min(1).max(100),image:z.string().max(80100).refine(validCategoryImage)}).strict()).max(20).default([]),
  ingredientDeclaration:z.string().trim().max(2000).default(''),compositionSource:z.string().trim().max(2000).default(''),allergenInformation:z.string().trim().max(1500).default(''),
+ nutritionNote:z.string().trim().max(1000).default(''),nutritionSource:z.string().max(2000).refine(v=>{if(!v)return true;try{const url=new URL(v);return url.protocol==='https:'&&!url.username&&!url.password;}catch{return false;}},'Enter an HTTPS source URL.').default(''),
  nutritionBasis:z.string().trim().max(150).default(''),nutrition:z.array(row).max(30).default([]),preparation:z.array(row).max(12).default([]),productInformation:z.array(row).max(30).default([])
 }).strict();
 export const productInput=z.object({
