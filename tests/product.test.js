@@ -4,7 +4,7 @@ import express from 'express';
 import { productRouter,productInput } from '../src/routes/product.routes.js';
 import { adminRouter } from '../src/routes/admin.routes.js';
 import { errorHandler } from '../src/http.js';
-const input={name:'New Rice Flour',slug:'new-rice-flour',description:'Fine rice flour',image:'https://example.com/flour.webp',price:125.5,originalPrice:150,weight:'500g',gallery:['https://example.com/front.webp','https://example.com/back.webp'],family:'rice-flour',preparationMinutes:10,recipeLabel:'One Pot Recipe',bestSeller:true,customerFavorite:true,newArrival:true};
+const input={name:'New Rice Flour',slug:'new-rice-flour',description:'Fine rice flour',image:'https://example.com/flour.webp',price:125.5,originalPrice:150,weight:'500g',gallery:['https://example.com/front.webp','https://example.com/back.webp'],family:'rice-flour',preparationMinutes:10,recipeLabel:'One Pot Recipe',preparationLabel:'Preparation Time',shippingText:'Free shipping on orders over EUR 49',bestSeller:true,customerFavorite:true,newArrival:true};
 test('products validate prices, images and independent home tabs',()=>{
  const parsed=productInput.parse(input);assert.equal(parsed.bestSeller,true);assert.equal(parsed.customerFavorite,true);assert.equal(parsed.newArrival,true);
  for(const invalid of [{gallery:Array(7).fill('https://example.com/image.webp')},{preparationMinutes:-1},{family:'not a slug'},{price:-1},{originalPrice:20},{image:'javascript:alert(1)'},{bestSeller:'true'},{price:1.123}])assert.equal(productInput.safeParse({...input,...invalid}).success,false);
@@ -14,8 +14,8 @@ test('admin product CRUD and public reads share persisted records without publis
  const pool={execute:async(sql,params=[])=>{
   calls.push({sql,params});
   if(sql.startsWith('INSERT INTO products')||sql.startsWith('UPDATE products')){
-   const [name,slug,description,image,category_id,price,original_price,weight,tone,active,in_stock,best_seller,customer_favorite,new_arrival,sort_order,gallery,family,preparation_minutes,recipe_label,price_note,delivery_text,id]=params;
-   rows=[{id,name,slug,description,image,category_id,price,original_price,weight,tone,active,in_stock,best_seller,customer_favorite,new_arrival,sort_order,gallery,family,preparation_minutes,recipe_label,price_note,delivery_text}];return [{affectedRows:1}];
+   const [name,slug,description,image,category_id,price,original_price,weight,tone,active,in_stock,best_seller,customer_favorite,new_arrival,sort_order,gallery,family,preparation_minutes,recipe_label,price_note,delivery_text,preparation_label,shipping_text,id]=params;
+   rows=[{id,name,slug,description,image,category_id,price,original_price,weight,tone,active,in_stock,best_seller,customer_favorite,new_arrival,sort_order,gallery,family,preparation_minutes,recipe_label,price_note,delivery_text,preparation_label,shipping_text}];return [{affectedRows:1}];
   }
   if(sql.startsWith('DELETE')){rows=[];return [{affectedRows:1}];}
   if(sql.startsWith('SELECT id,name FROM category'))return [[]];
@@ -33,8 +33,9 @@ test('admin product CRUD and public reads share persisted records without publis
  const listing=await fetch(base+'/catalog/products?page=1&pageSize=100');const data=(await listing.json()).data;
  assert.equal(data.items[0].price,125.5);assert.deepEqual(data.items[0].tabs,['best-sellers','favourites','new-arrivals']);
  assert.equal(data.capabilities,undefined);assert.equal(data.items[0].gallery,undefined);
- const detail=(await (await fetch(base+'/catalog/products/new-rice-flour')).json()).data;assert.deepEqual(detail.gallery,input.gallery);assert.equal(detail.preparationMinutes,10);assert.equal(detail.recipeLabel,'One Pot Recipe');assert.equal(detail.variants.length,1);
+ const detail=(await (await fetch(base+'/catalog/products/new-rice-flour')).json()).data;assert.deepEqual(detail.gallery,input.gallery);assert.equal(detail.preparationMinutes,10);assert.equal(detail.recipeLabel,'One Pot Recipe');assert.equal(detail.preparationLabel,'Preparation Time');assert.equal(detail.shippingText,input.shippingText);assert.equal(detail.variants.length,1);
  const adminData=(await (await send('/admin/products','GET')).json()).data;
+ assert.ok(adminData.editorSections.some(section=>section.id==='badges'));assert.ok(adminData.fields.find(field=>field.name==='preparationMinutes').hint.includes('Approx. 10 mins'));
  assert.deepEqual(adminData.fields.filter(field=>field.type==='checkbox').map(field=>field.label),['Best Sellers','Customer Favorites','New Arrivals']);
  assert.equal((await send('/admin/products/'+id,'PATCH',{...input,status:'Inactive',customerFavorite:false})).status,200);
  assert.equal((await (await fetch(base+'/catalog/products')).json()).data.total,0);
