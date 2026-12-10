@@ -1,4 +1,4 @@
-import { requireCleanCustomerPhones } from '../src/customerPhoneMigration.js';
+import { requireCleanCustomerPhones } from "../src/customerPhoneMigration.js";
 import mysql from "mysql2/promise";
 import { readdir, readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -12,7 +12,8 @@ export async function migrate(config, statusOnly = false) {
     ...dbOptions(config),
     multipleStatements: true,
   });
-  let locked = false;
+  let locked = false,
+    attemptsReady = false;
   try {
     await assertMySql(connection);
     const [[lock]] = await connection.query(
@@ -31,6 +32,21 @@ export async function migrate(config, statusOnly = false) {
     const [applied] = await connection.query(
       "SELECT name,checksum FROM schema_migrations",
     );
+    const [attemptTables] = await connection.execute(
+      "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='schema_migration_attempts'",
+    );
+    const [unfinished] = attemptTables.length
+      ? await connection.execute(
+          "SELECT name,checksum FROM schema_migration_attempts",
+        )
+      : [[]];
+    if (unfinished.length) {
+      const error = new Error(
+        `Migration recovery required for ${unfinished.map((row) => row.name).join(", ")}. Inspect the schema, ledger and attempt markers using docs/MIGRATION_RECOVERY.md before continuing.`,
+      );
+      error.code = "MIGRATION_RECOVERY_REQUIRED";
+      throw error;
+    }
     for (const name of files) {
       const sql = await readFile(new URL(name, directory), "utf8"),
         checksum = migrationChecksum(sql),
@@ -45,20 +61,85 @@ export async function migrate(config, statusOnly = false) {
         console.log(`Pending: ${name}`);
         continue;
       }
+      if (!attemptsReady) {
+        await connection.query(
+          "CREATE TABLE IF NOT EXISTS schema_migration_attempts(name VARCHAR(200) PRIMARY KEY,checksum CHAR(64) NOT NULL,started_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB",
+        );
+        attemptsReady = true;
+      }
+      const [attempts] = await connection.execute(
+        "SELECT checksum FROM schema_migration_attempts WHERE name=?",
+        [name],
+      );
+      if (attempts.length) {
+        const error = new Error(
+          `Migration recovery required for ${name}. A previous attempt may have committed DDL. Inspect the schema and ledger using docs/MIGRATION_RECOVERY.md; do not retry blindly.`,
+        );
+        error.code = "MIGRATION_RECOVERY_REQUIRED";
+        throw error;
+      }
+      // Also recognize partial customer DDL left by the older runner, which did
+      // not write attempt markers. Never guess whether such DDL was complete.
+      const customerDdl = {
+        "013_customer_registration_source.sql": [
+          "users",
+          "registration_source",
+        ],
+        "014_customer_editing.sql": ["users", "phone_e164"],
+      }[name];
+      const [unrecorded] = customerDdl
+        ? await connection.execute(
+            "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=? AND COLUMN_NAME=?",
+            customerDdl,
+          )
+        : name === "015_customer_mobile_unique.sql"
+          ? await connection.execute(
+              "SELECT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='users' AND INDEX_NAME='customer_mobile_unique'",
+            )
+          : [[]];
+      if (unrecorded.length) {
+        const error = new Error(
+          `Migration recovery required for ${name}: schema changes exist without a matching ledger entry. Follow docs/MIGRATION_RECOVERY.md.`,
+        );
+        error.code = "MIGRATION_RECOVERY_REQUIRED";
+        throw error;
+      }
       let customerPhones;
-      if (['014_customer_editing.sql','015_customer_mobile_unique.sql'].includes(name)) customerPhones = await requireCleanCustomerPhones(connection);
-      if(name === '015_customer_mobile_unique.sql') {
+      if (
+        ["014_customer_editing.sql", "015_customer_mobile_unique.sql"].includes(
+          name,
+        )
+      )
+        customerPhones = await requireCleanCustomerPhones(connection);
+      if (name === "015_customer_mobile_unique.sql") {
         await connection.beginTransaction();
         try {
-          for(const phone of customerPhones) await connection.execute('UPDATE users SET phone_e164=?,phone_country=?,updated_at=updated_at WHERE id=?',[phone.number,phone.country,phone.id]);
+          for (const phone of customerPhones)
+            await connection.execute(
+              "UPDATE users SET phone_e164=?,phone_country=?,updated_at=updated_at WHERE id=?",
+              [phone.number, phone.country, phone.id],
+            );
           await connection.commit();
-        } catch(error) { await connection.rollback(); throw error; }
+        } catch (error) {
+          await connection.rollback();
+          throw error;
+        }
       }
       // MySQL DDL implicitly commits: do not pretend a failed DDL file can be rolled back.
+      // Persist the attempt BEFORE DDL. A lost connection or partial ALTER leaves
+      // this marker behind and blocks the next run until explicit reconciliation.
+      await connection.execute(
+        "INSERT INTO schema_migration_attempts(name,checksum) VALUES(?,?)",
+        [name, checksum],
+      );
       await connection.query(sql);
       await connection.execute(
         "INSERT INTO schema_migrations(name,checksum) VALUES(?,?)",
         [name, checksum],
+      );
+      await connection.execute(
+        "DELETE FROM schema_migration_attempts WHERE name=?",
+        [name],
       );
       console.log(`Migrated: ${name}`);
     }

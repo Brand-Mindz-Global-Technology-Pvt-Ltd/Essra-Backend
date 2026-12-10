@@ -1,4 +1,5 @@
 import { customerRegistrationFor } from '../customerRegistration.js';
+import { lockActiveCustomer } from '../customerSession.js';
 import { Router } from "express";
 import { rateLimit } from "express-rate-limit";
 import { randomUUID } from "node:crypto";
@@ -95,10 +96,8 @@ export function authRouter(pool, config, authenticate, mailer, { verifyGoogleTok
     const rejection = await transaction(pool, async (connection) => {
       // Signup and its first session must succeed or roll back together.
       if (createUser) { const error = await createUser(connection); if(error) return error; }
-      // Serializes session count enforcement for concurrent logins.
-      await connection.execute("SELECT id FROM users WHERE id=? FOR UPDATE", [
-        user.id,
-      ]);
+      // The same lock serializes admin deactivation and every authentication path.
+      await lockActiveCustomer(connection, user.id);
       if (req.cookies[sessionCookieName(config, req)])
         await connection.execute("DELETE FROM sessions WHERE token_hash=?", [
           digest(req.cookies[sessionCookieName(config, req)]),

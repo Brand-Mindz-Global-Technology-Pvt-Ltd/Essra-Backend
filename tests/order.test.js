@@ -11,6 +11,8 @@ test('cash on delivery orders use server prices, atomic writes and idempotent cu
     rollback: async () => { rollback++; }, release() {},
     execute: async (sql, params) => {
       calls.push({ sql, params });
+      if(sql.startsWith('SELECT id,active FROM users'))return [[{id:'customer-id',active:1}]];
+      if(sql.startsWith('SELECT token_hash,csrf_token FROM sessions'))return [[{token_hash:'a'.repeat(64),csrf_token:'test-csrf'}]];
       if (sql.startsWith('SELECT id,order_number')) return [saved ? [saved] : []];
       if (sql.startsWith('SELECT p.id')) return [[{id:'samba-rava',name:'Samba Rava',price:'199.00',active:1,in_stock:1}]];
       if (sql.startsWith('INSERT INTO account_orders')) saved = {id:params[0],order_number:params[2]};
@@ -20,14 +22,14 @@ test('cash on delivery orders use server prices, atomic writes and idempotent cu
   const app = express(); app.use(express.json());
   app.use('/account', accountRouter({getConnection:async()=>connection}, (req,res,next) => {
     if (!req.headers.authorization) return res.sendStatus(401);
-    req.user={id:'customer-id'}; next();
+    req.user={id:'customer-id',token_hash:'a'.repeat(64)}; next();
   })); app.use(errorHandler);
   const server=app.listen(0,'127.0.0.1');
   await new Promise(resolve=>server.once('listening',resolve));
   t.after(()=>{server.closeAllConnections();server.close();});
   const url=`http://127.0.0.1:${server.address().port}/account/orders`;
   const body={requestId:'11111111-1111-4111-8111-111111111111',items:[{productId:'samba-rava',quantity:2}],delivery:{name:'Test Customer',email:'test@example.invalid',phone:'+4915112345678',address:'Test street',city:'Berlin',region:'Berlin',postalCode:'10115',country:'Germany'}};
-  const post=(input,authenticated=true)=>fetch(url,{method:'POST',headers:{'Content-Type':'application/json',...(authenticated?{Authorization:'test'}:{})},body:JSON.stringify(input)});
+  const post=(input,authenticated=true)=>fetch(url,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':'test-csrf',...(authenticated?{Authorization:'test'}:{})},body:JSON.stringify(input)});
   assert.equal((await post(body,false)).status,401);
   assert.equal(calls.length,0);
   assert.equal((await post({...body,items:[{productId:'unknown',quantity:1}]})).status,409);

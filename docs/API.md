@@ -261,3 +261,26 @@ Isolated integration verification: with the disposable loopback MariaDB on
 `node --test --test-concurrency=1 tests/integration/customer-list.local.test.js tests/integration/customer-editing.local.test.js tests/integration/customer-profile.local.test.js`.
 These tests never load `.env`; each creates and removes only its own test database.
 Do not use the production-connected integration script for local review.
+
+
+## Local security hotfix (pending review; not deployed)
+
+Customer session creation locks `users` and revalidates its current active status
+inside the transaction shared by password login, Google sign-in and verified
+signup/offline activation. An inactive or missing customer receives 401 before
+session mutation or cookie issuance.
+
+Checkout now locks in this order: customer, authenticated session, sorted product
+rows. It rechecks active status, the session token hash/customer relationship,
+expiry and current CSRF token before even reading an idempotent existing order or
+product prices. Revoked/expired/missing sessions return 401; changed CSRF returns
+403. Rejection rolls back before order/item writes. Admin deactivation uses the
+same customer-before-sessions order. Logout may wait for an already locked session;
+a checkout that commits before deactivation takes effect is valid. Existing bounded
+transaction retry remains available for unrelated deadlocks/timeouts.
+
+No API payload changes, new auth methods, payment features or application schema
+migration are introduced. See `docs/MIGRATION_RECOVERY.md` for runner attempt
+metadata and explicit recovery. Applied migrations 013-015 remain byte-for-byte
+unchanged. Run all DB integration suites with `node scripts/test-local-integration.js`,
+never an environment-loading npm integration command during local-only QA.

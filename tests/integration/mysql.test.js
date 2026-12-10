@@ -58,7 +58,7 @@ test(
     const response = await request("/auth/signup", "POST", {
       name: "Integration Customer",
       email: `${suffix}@example.com`,
-      phone: "+49 151 1234567",
+      phone: "+49 151 12345678",
       password: "test long passphrase",
       confirmPassword: "test long passphrase",
     });
@@ -70,6 +70,7 @@ test(
     session.cookie = verified.headers.get("set-cookie").split(";")[0];
     const account = (await verified.json()).data;
     session.csrf = account.csrfToken;
+    assert.equal(account.user.phone, '+4915112345678');
     const [[stored]] = await pool.execute(
       "SELECT password_hash FROM users WHERE id=?",
       [account.user.id],

@@ -13,6 +13,7 @@ test('signup commits the user and first session together and rolls both back on 
   const connection={
     async beginTransaction(){stagedUser=null;stagedSession=null;},
     async execute(sql,values){
+      if(sql.startsWith('SELECT id,active FROM users'))return [[{id:values[0],active:1}]];
       if(sql.startsWith('SELECT * FROM signup_verifications'))return [[pending]];
       if(sql.startsWith('INSERT INTO users'))stagedUser=values;
       if(sql.startsWith('INSERT INTO sessions')){if(failSession)throw Object.assign(new Error('Simulated failure'),{code:'TEST_SESSION_FAILURE'});stagedSession=values;}

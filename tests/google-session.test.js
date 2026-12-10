@@ -10,6 +10,7 @@ test('verified Gmail links the existing verified customer and creates a usable s
   let payload = { email: user.email, email_verified: true, sub: 'verified-google-sub' }, session, writes = 0;
   const execute = async (sql, params = []) => {
     assert.doesNotMatch(sql, /INSERT INTO users|admin/);
+    if(sql.startsWith('SELECT id,active FROM users'))return [[user]];
     if (sql.includes('FROM users WHERE google_sub')) return [user.google_sub === params[0] ? [user] : []];
     if (sql.includes('FROM users WHERE email')) return [user.email === params[0] ? [user] : []];
     if (sql.startsWith('UPDATE users SET google_sub')) { user.google_sub = params[0]; writes++; }

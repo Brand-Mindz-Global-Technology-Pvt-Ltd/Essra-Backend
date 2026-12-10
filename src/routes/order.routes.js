@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { transaction } from '../db.js';
+import { lockCheckoutSession } from '../customerSession.js';
 import { parse,text,ok,fail } from '../http.js';
 const inputSchema=z.object({
  requestId:z.string().uuid(),expectedTotal:z.number().nonnegative().max(100000000).optional(),
@@ -16,7 +17,8 @@ export function orderRouter(pool){
   if(new Set(ids).size!==ids.length)fail(422,'INVALID_ITEMS','Choose unique products for this order.');
   const number=`ESSRA-${input.requestId}`;
   const order=await transaction(pool,async connection=>{
-   await connection.execute('SELECT id FROM users WHERE id=? FOR UPDATE',[req.user.id]);
+   // Validate again after locking: middleware authentication can now be stale.
+   await lockCheckoutSession(connection,req.user,req.get('X-CSRF-Token'));
    const [existing]=await connection.execute('SELECT id,order_number,total FROM account_orders WHERE order_number=? AND user_id=?',[number,req.user.id]);
    if(existing.length)return {id:existing[0].id,number:existing[0].order_number,total:Number(existing[0].total)};
    const [rows]=await connection.execute(`SELECT p.id,p.name,p.price,p.active,p.in_stock,c.active category_active FROM products p LEFT JOIN category c ON c.id=p.category_id WHERE p.id IN (${ids.map(()=>'?').join(',')}) ORDER BY p.id FOR UPDATE`,ids);
