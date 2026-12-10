@@ -56,7 +56,7 @@ test("admin reads require an allowed account, validate pagination, and expose no
   assert.equal(data.capabilities.delete, false);
   assert.equal("password_hash" in data.items[0], false);
   const listing = calls.find((call) => call.sql.includes("LIMIT 20 OFFSET 20"));
-  assert.deepEqual(listing.params, ["alice", "alice", "alice", 1]);
+  assert.deepEqual(listing.params, ["alice", "alice", "alice", "alice", 1]);
 });
 
  test("admin orders read existing records with safe filters and pagination", async (t) => {

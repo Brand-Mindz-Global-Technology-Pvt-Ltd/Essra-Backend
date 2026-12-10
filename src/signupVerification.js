@@ -1,6 +1,8 @@
 import { createHmac,randomInt,randomUUID } from "node:crypto";
 import { transaction } from "./db.js";
 import { hashPassword,newToken,safeEqual } from "./security.js";
+import { customerRegistrationFor } from './customerRegistration.js';
+import { normalizedOrFail } from './customerValidation.js';
 import { fail } from "./http.js";
 
 export const otpDigest=(secret,id,code)=>createHmac("sha256",secret).update(`${id}:${code}`).digest("hex");
@@ -21,17 +23,21 @@ export function createSignupVerification(pool,config,mailer){
   return {
     async start(input){
       ready();
+      const normalized=normalizedOrFail(input.phone,input.phoneCountry);
+      input={...input,phone:normalized.number};
       const id=randomUUID(),otp=code(),now=new Date(),expires=new Date(now.getTime()+600000),hash=await hashPassword(input.password);
       const otpHash=otpDigest(config.OTP_SECRET,id,otp),username=input.username||`essra_${newToken().slice(0,12)}`;
       await transaction(pool,async connection=>{
-        const [users]=await connection.execute("SELECT id FROM users WHERE email=? OR username=? LIMIT 1",[input.email,username]);
-        if(users.length)fail(409,"CONFLICT","An account with those details already exists. Please log in.");
+        const [users]=await connection.execute("SELECT id,email,username,phone_e164,registration_source,password_hash,google_sub,active FROM users WHERE email=? OR username=? OR phone_e164=? FOR UPDATE",[input.email,username,normalized.number]);
+        const candidate=users.find(user=>user.email===input.email&&user.phone_e164===normalized.number&&user.registration_source==='Admin'&&user.active&&!user.username&&!user.password_hash&&!user.google_sub);
+        if(users.length&&(!candidate||users.some(user=>user.id!==candidate.id)))fail(409,"CONFLICT","An account with those details already exists. Use the recorded email and international mobile, or contact support to verify your customer record.");
+        input.linkUserId=candidate?.id||null;
         const [rows]=await connection.execute("SELECT * FROM signup_verifications WHERE email=? FOR UPDATE",[input.email]);
         const old=rows[0],sameWindow=old && now-new Date(old.send_window_start)<3600000;
         if(old && now-new Date(old.last_sent_at)<60000)fail(429,"OTP_COOLDOWN","Please wait 60 seconds before requesting another code.");
         if(sameWindow && old.send_count>=5)fail(429,"OTP_SEND_LIMIT","Too many verification emails. Please try again in an hour.");
         if(old)await connection.execute("DELETE FROM signup_verifications WHERE id=?",[old.id]);
-        await connection.execute("INSERT INTO signup_verifications(id,email,name,phone,username,password_hash,otp_hash,attempts,expires_at,last_sent_at,send_window_start,send_count) VALUES(?,?,?,?,?,?,?,0,?,?,?,?)",[id,input.email,input.name,input.phone,username,hash,otpHash,expires,now,sameWindow?old.send_window_start:now,sameWindow?old.send_count+1:1]);
+        await connection.execute("INSERT INTO signup_verifications(id,email,name,phone,username,password_hash,otp_hash,attempts,expires_at,last_sent_at,send_window_start,send_count,link_user_id) VALUES(?,?,?,?,?,?,?,0,?,?,?,?,?)",[id,input.email,input.name,input.phone,username,hash,otpHash,expires,now,sameWindow?old.send_window_start:now,sameWindow?old.send_count+1:1,input.linkUserId]);
       });
       const row={id,email:input.email,otp_hash:otpHash,expires_at:expires};await deliver(row,otp);return challenge(row);
     },
@@ -60,8 +66,17 @@ export function createSignupVerification(pool,config,mailer){
         await connection.execute("UPDATE signup_verifications SET attempts=attempts+1 WHERE id=?",[challengeId]);
         return {status:400,code:"OTP_INVALID",message:"The verification code is incorrect."};
       }
-      Object.assign(user,{name:row.name,email:row.email,username:row.username,phone:row.phone});
-      await connection.execute("INSERT INTO users(id,name,username,email,phone,password_hash,email_verified_at) VALUES(?,?,?,?,?,?,UTC_TIMESTAMP())",[user.id,row.name,row.username,row.email,row.phone,row.password_hash]);
+      const normalized=normalizedOrFail(row.phone);
+      if(row.link_user_id) {
+        const [matches]=await connection.execute('SELECT * FROM users WHERE id=? FOR UPDATE',[row.link_user_id]);
+        const existing=matches[0];
+        if(!existing||!existing.active||existing.registration_source!=='Admin'||existing.email!==row.email||existing.phone_e164!==normalized.number||existing.username||existing.password_hash||existing.google_sub)return {status:409,code:'LINK_CHANGED',message:'The customer record changed. Restart verification or contact support.'};
+        await connection.execute('UPDATE users SET username=?,password_hash=?,email_verified_at=UTC_TIMESTAMP(),updated_by=NULL,customer_revision=customer_revision+1 WHERE id=?',[row.username,row.password_hash,existing.id]);
+        Object.assign(user,{id:existing.id,name:existing.name,email:existing.email,username:row.username,phone:existing.phone});
+      } else {
+        Object.assign(user,{name:row.name,email:row.email,username:row.username,phone:normalized.number});
+        await connection.execute("INSERT INTO users(id,name,username,email,phone,password_hash,email_verified_at,registration_source,phone_e164,phone_country) VALUES(?,?,?,?,?,?,UTC_TIMESTAMP(),?,?,?)",[user.id,row.name,row.username,row.email,normalized.number,row.password_hash,customerRegistrationFor('website').registrationSource,normalized.number,normalized.country]);
+      }
       await connection.execute("DELETE FROM signup_verifications WHERE id=?",[challengeId]);
       return null;
     },

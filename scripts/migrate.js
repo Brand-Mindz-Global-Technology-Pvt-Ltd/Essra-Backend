@@ -1,3 +1,4 @@
+import { requireCleanCustomerPhones } from '../src/customerPhoneMigration.js';
 import mysql from "mysql2/promise";
 import { readdir, readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -43,6 +44,15 @@ export async function migrate(config, statusOnly = false) {
       if (statusOnly) {
         console.log(`Pending: ${name}`);
         continue;
+      }
+      let customerPhones;
+      if (['014_customer_editing.sql','015_customer_mobile_unique.sql'].includes(name)) customerPhones = await requireCleanCustomerPhones(connection);
+      if(name === '015_customer_mobile_unique.sql') {
+        await connection.beginTransaction();
+        try {
+          for(const phone of customerPhones) await connection.execute('UPDATE users SET phone_e164=?,phone_country=?,updated_at=updated_at WHERE id=?',[phone.number,phone.country,phone.id]);
+          await connection.commit();
+        } catch(error) { await connection.rollback(); throw error; }
       }
       // MySQL DDL implicitly commits: do not pretend a failed DDL file can be rolled back.
       await connection.query(sql);

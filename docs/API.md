@@ -65,7 +65,147 @@ Requires the session cookie and `X-CSRF-Token` header from signup/login/me. Send
 - 413: body too large; 415: wrong content type; 422: invalid fields.
 - 429: rate limit; 503: unavailable database or Google configuration.
 
-Operational checks are `/health/live` and `/health/ready`, outside the API prefix. No catalogue, cart, admin, content, order-creation or payment APIs exist.
+Operational checks are `/health/live` and `/health/ready`, outside the API prefix. Customer account and admin customer-list contracts are documented below; this document is not a complete inventory of the other service routes.
+
+## Section 1.1 customer list (local implementation, not deployed)
+
+Section 1.2 below now enables Add/Edit; View and Order History remain pending.
+
+This section supersedes the old customer-list contract. Both endpoints require
+the existing authenticated, active, allowlisted admin session. Customer sessions
+cannot access them. No Add/Edit/View/Order History endpoints are implemented by
+this stage.
+
+- `GET /api/v1/admin/customers`: `page` (1+), `pageSize` (1-100), `search`
+  (0-100 characters), `status` (Active/Inactive), `customerType`
+  (Online/Offline/Unverified), `registrationSource` (Website/Admin/Unverified).
+  Empty filters are allowed. Search includes ID, name, phone and email; numeric
+  phone searches also ignore formatting. Filters combine with AND.
+- `GET /api/v1/admin/customers/export`: the same search/type/source/status
+  filters, **without page/pageSize**. Returns UTF-8 CSV with a BOM, all eleven
+  required fields and Purchase Calculation Notes. Exports every matching row in
+  read-only consistent-snapshot batches. CSV cells are quoted and formula-like
+  leading text is escaped. No password, username, session or Google identity
+  fields are exported. An interrupted export fails rather than reporting success.
+
+List rows contain `id`, `name`, `phone`, `email`, `customerType`,
+`registrationSource`, `totalOrders`, `purchaseTotals`, `lastOrderAt`, `createdAt`,
+`status`, and `unknownPaymentOrders`. Each purchase total has `currency`, decimal
+string `amount` (or null), and `limitation`. The response also includes total,
+page/pageSize, filter options, limitations and disabled future-action capabilities.
+
+Total Orders and Last Order Date include saved unpaid/cancelled orders, excluding
+legacy test orders. Purchase amounts include only recorded paid, non-cancelled
+orders. Currencies are never added together; missing payment states are excluded.
+There is no verified refund ledger. These are recorded paid amounts, not verified
+net receipts. A currency with refund-marked orders and no refund amount returns
+null rather than an invented net amount. No paid purchases is distinct from a
+known zero-value paid purchase. Dates are displayed/exported in UTC.
+
+Migration `013_customer_registration_source.sql` adds a nullable constrained
+registration source and listing indexes. It does not backfill existing rows.
+New verified website signups and new Google accounts persist Website; Online is
+derived from Website. `customerRegistrationFor('admin')` prepares Admin/Offline
+metadata for the future admin creation service. Source/type are not accepted in
+public signup/profile bodies. Existing login/linking/order paths do not rewrite
+the original source. Unknown legacy source stays null/Unverified until evidence
+is independently reviewed. No production migration has been run for this stage.
+
+Local verification (no `.env` loaded): on an isolated MariaDB 10.6+ instance at
+127.0.0.1:33317 with the disposable test credentials documented in the integration
+test, set `$env:ESSRA_LOCAL_CUSTOMER_TEST='1'`, then run
+`node --test tests/integration/customer-list.local.test.js`.
+The test creates a uniquely named `essra_customer_list_test_*` database, applies
+the existing migrations plus 013 there, tests persisted records, and removes only
+that database. It cannot use DB_* or remote production connection settings.
+The normal `npm run test:integration` command loads `.env`; **do not use that
+command for this local-only review**.
+
+## Section 1.2 Add/Edit Customer (local only, not committed or deployed)
+
+All routes below remain behind the existing allowlisted admin session. Every
+mutation requires the existing admin CSRF token. No public admin registration,
+guest-checkout or login-method configuration is changed.
+
+| Route | Purpose |
+| --- | --- |
+| `POST /api/v1/admin/customers` | Transactionally create an Admin/Offline customer, optional email and addresses |
+| `GET /api/v1/admin/customers/lookup?phone=&country=&excludeId=` | Normalize mobile, find an existing customer; exclude the edited customer |
+| `GET /api/v1/admin/customers/:id` | Retrieve editor data, notes, address and read-only audit metadata |
+| `PATCH /api/v1/admin/customers/:id` | Update basic fields, notes and supplied address changes |
+| `PATCH /api/v1/admin/customers/:id/status` | Change status; inactive revokes customer sessions and pending activation challenges |
+| `PATCH /api/v1/admin/customers/:id/notes` | Update admin-only notes and note author/time |
+| `POST /api/v1/admin/customers/:id/addresses` | Add address; choose/repair per-type default |
+| `PATCH /api/v1/admin/customers/:id/addresses/:addressId` | Edit an owned address/default |
+
+Create/edit body: `name`, `phone`, optional `phoneCountry`, nullable `email`,
+optional `alternatePhone`, `status` (Active default), `notes`, optional `addresses`.
+Edits require `expectedRevision` from the GET response. Status/notes bodies contain
+their named value and expectedRevision. Standalone address writes contain
+`{address,expectedRevision}`. Stale edits return 409. User IDs, source/type,
+credential fields, actor IDs, timestamps and revision values to assign are not
+accepted in request bodies. Source remains the original Section 1.1 field;
+customer type is derived, not duplicated.
+
+Each address accepts optional owned `id`, `addressType` Billing/Shipping,
+`recipient`, `phone`, `line1`, `line2`, `landmark`, `city`, `region`, `postalCode`,
+`country`, `isDefault`. Existing unclassified addresses can retain null type;
+new addresses require a type. A save upserts only supplied addresses and never
+deletes omitted addresses. One default per populated type is maintained under
+the customer row lock and a unique generated-key index. Legacy untyped defaults
+are preserved unless explicitly edited. Website address writes preserve existing
+types, create Shipping addresses and do not clear Billing defaults. Customer
+revision changes on website profile/address writes to prevent stale admin edits.
+
+Phone validation uses libphonenumber-js metadata and canonical E.164 storage.
+National numbers require an explicit country; no default country is guessed.
+Postal syntax uses postal-codes-js country metadata, allowing blank postal codes
+for countries without postal formats. These are format checks, not proof that a
+number belongs to a person or that an address is deliverable.
+
+New offline records have nullable email/username and **no generated credentials**.
+They cannot log in by password or automatically link through Google. The existing
+email-OTP signup can activate an offline record only if its recorded email and
+normalized primary mobile match, it is active, and it has no prior login
+credentials. The challenge stores a target customer ID and rechecks identity and
+state under lock after OTP verification. It adds the chosen password/website
+username to the same ID, preserving Admin/Offline source, addresses and orders.
+Incorrect/replayed/expired OTPs cannot activate records. Changing email/mobile or
+deactivating invalidates pending activation challenges. Email-less records first
+need an email recorded by an authorized admin; unknown legacy origins and merges
+of already separate website identities are not silently inferred or merged.
+The login email of an already linked website account is read-only in this editor;
+changing it needs a separate verified process, rather than weakening account
+ownership here.
+
+Notes and note audit metadata are selected only for admin editing. Customer/auth
+responses and the Section 1.1 export use explicit public-field serializers and
+never include notes or credential/audit fields.
+
+### Local migrations and verification
+
+Historical migrations 001-013 are unchanged by Section 1.2. New migration 014
+allows nullable offline email/username; adds normalized/alternate mobile,
+read-only admin audit/notes/revision fields; extends user_addresses with nullable
+type, landmark, update time and a per-type default constraint; adds a verified
+signup link target. It does not classify historical addresses or change IDs.
+Migration 015 adds normalized-mobile uniqueness and requires canonical metadata
+for every non-null primary mobile.
+
+Use the migration runner, not raw SQL alone: before 014/015 it checks every
+existing phone. Duplicates, invalid phones and national numbers without verified
+country context block the migration and report customer IDs. It never merges or
+deletes conflicts. After a clean preflight it fills canonical metadata using
+explicit international numbers/country evidence, preserving original phone text
+and last-update time. No production data was inspected in this stage; production
+conflicts remain unassessed until a separately approved preflight.
+
+Only disposable loopback MariaDB has been tested. With its isolated instance at
+127.0.0.1:33317 running, use a process-local ESSRA_LOCAL_CUSTOMER_TEST=1 and run:
+`node --test --test-concurrency=1 tests/integration/customer-editing.local.test.js
+tests/integration/customer-list.local.test.js`. Neither test loads `.env`; each
+creates and drops only its own uniquely named test database. Do not run the
+production-connected `npm run test:integration` command during local review.
 
 ## User account API
 
@@ -84,3 +224,40 @@ All `/api/v1/account` routes require the existing HttpOnly session cookie. Write
 `003_order_details.sql` extends account_orders and creates account_order_items. Item names/prices and delivery addresses are order-time snapshots; historical orders do not depend on a current product catalogue or an editable saved address. The legacy items JSON column remains a read fallback for older records. New order writers should store an empty array in the legacy column and use account_order_items. Missing historical breakdown/payment/delivery fields are returned as null, not invented zeros. No order-creation or payment processing is added by this migration.
 
 Each account can have up to 10 addresses. Default-address changes are serialized in a transaction. The first address becomes the default automatically; select another address as default to change it.
+
+
+## Customer Profile ? Section 1.3 (local review only)
+
+All routes below are under `/api/v1/admin/customers`, behind existing admin
+session/allowlist authorization. Writes require the existing admin CSRF token.
+UUIDs are validated and missing customers return 404; a customer session cannot
+access these endpoints.
+
+| Method / path | Contract |
+| --- | --- |
+| `GET /:id` (reused) | Existing customer detail, addresses, notes, revision and audit DTO. No credentials. |
+| `GET /:id/summary` (new) | Customer ID, totalOrders, cancelledOrders, lastPurchaseAt, purchaseTotals by currency, unknownPaymentOrders and explicit limitations. |
+| `GET /:id/orders?page=1&pageSize=20` (new) | Customer-scoped non-test order history, total/page/pageSize, stored products, decimal-string totals, recorded statuses, tracking and invoice reference. Page size 1?100; newest first. |
+| `GET /:id/orders/:orderId` (new) | Existing admin order/invoice DTO with an additional SQL customer ownership condition. Wrong-customer orders return 404. |
+| `PATCH /:id/notes` (reused) | `{notes,expectedRevision}`. Existing transactional revision check and admin author/date metadata. Stale revisions return 409. |
+
+The list, full CSV export and profile now share `src/customerPurchases.js`.
+Order counts include unpaid/cancelled records, excluding legacy test orders.
+Purchase amounts and Last Purchase Date use recorded paid, non-cancelled,
+non-refunded purchases. Decimal sums remain strings and currencies are never
+combined. Refund-marked currencies have unavailable totals because verified
+refund amounts are absent. Online/offline order counts and refund amounts are
+null with availability flags and explanatory text; COD and registration source
+are never used to infer channel. Offline order creation remains outside 1.3.
+Historical JSON line items remain a fallback, not new fabricated catalogue data.
+
+No migration is added by 1.3. Migrations 013?015 remain unchanged. Customer,
+address, notes and order structures are reused. No payment/refund module is added.
+The global admin order detail route uses the same extracted DTO function as the
+customer-scoped route, preserving existing order views and invoice behavior.
+
+Isolated integration verification: with the disposable loopback MariaDB on
+127.0.0.1:33317, set `ESSRA_LOCAL_CUSTOMER_TEST=1` and run
+`node --test --test-concurrency=1 tests/integration/customer-list.local.test.js tests/integration/customer-editing.local.test.js tests/integration/customer-profile.local.test.js`.
+These tests never load `.env`; each creates and removes only its own test database.
+Do not use the production-connected integration script for local review.

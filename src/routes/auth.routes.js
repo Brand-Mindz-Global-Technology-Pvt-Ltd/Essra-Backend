@@ -1,3 +1,4 @@
+import { customerRegistrationFor } from '../customerRegistration.js';
 import { Router } from "express";
 import { rateLimit } from "express-rate-limit";
 import { randomUUID } from "node:crypto";
@@ -134,6 +135,7 @@ export function authRouter(pool, config, authenticate, mailer, { verifyGoogleTok
         .object({
           name: text(100),
           phone,
+          phoneCountry: z.string().max(100).optional(),
           email,
           password,
           confirmPassword: z.string().max(128),
@@ -253,13 +255,14 @@ export function authRouter(pool, config, authenticate, mailer, { verifyGoogleTok
         active: true,
       };
       await connection.execute(
-        "INSERT INTO users(id,name,username,email,google_sub,email_verified_at) VALUES(?,?,?,?,?,UTC_TIMESTAMP())",
+        "INSERT INTO users(id,name,username,email,google_sub,email_verified_at,registration_source) VALUES(?,?,?,?,?,UTC_TIMESTAMP(),?)",
         [
           created.id,
           created.name,
           created.username,
           created.email,
           payload.sub,
+          customerRegistrationFor('website').registrationSource,
         ],
       );
       return created;

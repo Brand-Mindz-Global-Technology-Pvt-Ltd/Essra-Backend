@@ -1,0 +1,109 @@
+import { Router } from "express";
+import { z } from "zod";
+import { parse, ok, fail } from "../http.js";
+import {
+  customerPurchases,
+  purchaseLimitations,
+} from "../customerPurchases.js";
+import { adminOrderDetails } from "../adminOrderDetails.js";
+
+const idSchema = z.string().uuid();
+async function requireCustomer(pool, id) {
+  const [rows] = await pool.execute("SELECT id FROM users WHERE id=?", [id]);
+  if (!rows.length) fail(404, "NOT_FOUND", "Customer not found.");
+}
+export function customerProfileRouter(pool) {
+  const router = Router(); // Parent customerRouter is behind existing admin authorization.
+  router.get("/:id/summary", async (req, res) => {
+    const id = parse(idSchema, req.params.id);
+    await requireCustomer(pool, id);
+    const totals = (await customerPurchases(pool, [id])).get(id);
+    return ok(res, {
+      customerId: id,
+      ...totals,
+      onlineOrders: null,
+      offlineOrders: null,
+      refundedAmounts: null,
+      orderChannelAvailable: false,
+      refundInformationAvailable: false,
+      limitations: [
+        ...purchaseLimitations,
+        "Order channels are not recorded. Cash on delivery and registration source do not establish an order channel.",
+        "Order counts include unpaid and cancelled records and exclude legacy test orders. Last Purchase Date is the latest recorded paid, non-cancelled purchase.",
+      ],
+    });
+  });
+  router.get("/:id/orders", async (req, res) => {
+    const id = parse(idSchema, req.params.id);
+    const { page, pageSize } = parse(
+      z
+        .object({
+          page: z.coerce.number().int().min(1).max(100000).default(1),
+          pageSize: z.coerce.number().int().min(1).max(100).default(20),
+        })
+        .strict(),
+      req.query,
+    );
+    await requireCustomer(pool, id);
+    const [[count]] = await pool.execute(
+      "SELECT COUNT(*) total FROM account_orders WHERE user_id=? AND LOWER(status)<>'test'",
+      [id],
+    );
+    const [rows] = await pool.execute(
+      `SELECT id,order_number,status,currency,total,payment_status,payment_method,items,tracking_number,shipped_at,delivered_at,created_at FROM account_orders WHERE user_id=? AND LOWER(status)<>'test' ORDER BY created_at DESC,id DESC LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`,
+      [id],
+    );
+    const [items] = rows.length
+      ? await pool.execute(
+          `SELECT id,order_id,product_id,product_name,quantity,unit_price,line_total FROM account_order_items WHERE order_id IN (${rows.map(() => "?").join(",")}) ORDER BY id`,
+          rows.map((row) => row.id),
+        )
+      : [[]];
+    return ok(res, {
+      customerId: id,
+      items: rows.map((row) => {
+        const lineItems = items.filter((item) => item.order_id === row.id),
+          legacy =
+            typeof row.items === "string" ? JSON.parse(row.items) : row.items;
+        return {
+          id: row.id,
+          number: row.order_number,
+          createdAt: row.created_at,
+          channel: null,
+          channelAvailable: false,
+          total: String(row.total),
+          currency: row.currency,
+          paymentStatus: row.payment_status,
+          status: row.status,
+          invoiceNumber: `INV-${row.order_number}`,
+          trackingNumber: row.tracking_number,
+          shippedAt: row.shipped_at,
+          deliveredAt: row.delivered_at,
+          items: lineItems.length
+            ? lineItems.map((item) => ({
+                id: item.id,
+                productId: item.product_id,
+                name: item.product_name,
+                quantity: item.quantity,
+                unitPrice: String(item.unit_price),
+                lineTotal: String(item.line_total),
+              }))
+            : Array.isArray(legacy)
+              ? legacy
+              : [],
+        };
+      }),
+      total: Number(count.total),
+      page,
+      pageSize,
+      orderChannelAvailable: false,
+    });
+  });
+  router.get("/:id/orders/:orderId", async (req, res) => {
+    const id = parse(idSchema, req.params.id),
+      orderId = parse(idSchema, req.params.orderId);
+    await requireCustomer(pool, id);
+    return ok(res, await adminOrderDetails(pool, orderId, id));
+  });
+  return router;
+}

@@ -1,3 +1,4 @@
+import { normalizedOrFail } from '../customerValidation.js';
 import { Router } from "express";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -10,7 +11,7 @@ const addressSchema = z.object({ label: text(40), recipient: text(100), phone, l
 const idSchema = z.string().uuid();
 
 function publicAddress(row) {
-  return { id: row.id, label: row.label, recipient: row.recipient, phone: row.phone, line1: row.line1, line2: row.line2, city: row.city, region: row.region, postalCode: row.postal_code, country: row.country, isDefault: Boolean(row.is_default) };
+  return { id: row.id, label: row.label, recipient: row.recipient, phone: row.phone, line1: row.line1, line2: row.line2, city: row.city, region: row.region, postalCode: row.postal_code, country: row.country, isDefault: Boolean(row.is_default), addressType:row.address_type||null,landmark:row.landmark||'' };
 }
 
 // Only raster JPEG uploads are accepted. Check structure and dimensions before storing.
@@ -54,7 +55,8 @@ export function accountRouter(pool, authenticate) {
   });
   router.patch("/", async (req, res) => {
     const input = parse(z.object({ name: text(100), phone }).strict(), req.body);
-    await pool.execute("UPDATE users SET name=?,phone=? WHERE id=?", [input.name, input.phone, req.user.id]);
+    const normalized=normalizedOrFail(input.phone);
+    await pool.execute("UPDATE users SET name=?,phone=?,phone_e164=?,phone_country=?,updated_by=NULL,customer_revision=customer_revision+1 WHERE id=?", [input.name, normalized.number, normalized.number, normalized.country, req.user.id]);
     return ok(res, { saved: true });
   });
   router.put("/avatar", async (req, res) => {
@@ -72,14 +74,17 @@ export function accountRouter(pool, authenticate) {
     const id = editing ? parse(idSchema, req.params.id) : randomUUID();
     await transaction(pool, async connection => {
       await connection.execute("SELECT id FROM users WHERE id=? FOR UPDATE", [req.user.id]);
-      const [addresses] = await connection.execute("SELECT id,is_default FROM user_addresses WHERE user_id=?", [req.user.id]);
+      const [addresses] = await connection.execute("SELECT id,is_default,address_type FROM user_addresses WHERE user_id=?", [req.user.id]);
       if (editing && !addresses.some(address => address.id === id)) fail(404, "NOT_FOUND", "Address not found.");
       if (!editing && addresses.length >= 10) fail(409, "ADDRESS_LIMIT", "You can save up to 10 addresses.");
-      const isDefault = input.isDefault || addresses.length === 0 || Boolean(addresses.find(address => address.id === id)?.is_default);
-      if (isDefault) await connection.execute("UPDATE user_addresses SET is_default=FALSE WHERE user_id=?", [req.user.id]);
+      const type=editing?addresses.find(address=>address.id===id)?.address_type??null:'Shipping';
+      const sameType=addresses.filter(address=>(address.address_type??null)===type);
+      const isDefault = input.isDefault || sameType.length === 0 || Boolean(addresses.find(address => address.id === id)?.is_default);
+      if (isDefault) await connection.execute("UPDATE user_addresses SET is_default=FALSE WHERE user_id=? AND address_type<=>?", [req.user.id,type]);
       const values = [input.label,input.recipient,input.phone,input.line1,input.line2,input.city,input.region,input.postalCode,input.country,isDefault];
       if (editing) await connection.execute("UPDATE user_addresses SET label=?,recipient=?,phone=?,line1=?,line2=?,city=?,region=?,postal_code=?,country=?,is_default=? WHERE id=? AND user_id=?", [...values,id,req.user.id]);
-      else await connection.execute("INSERT INTO user_addresses(label,recipient,phone,line1,line2,city,region,postal_code,country,is_default,id,user_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", [...values,id,req.user.id]);
+      else await connection.execute("INSERT INTO user_addresses(label,recipient,phone,line1,line2,city,region,postal_code,country,is_default,id,user_id,address_type) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", [...values,id,req.user.id,type]);
+      await connection.execute("UPDATE users SET updated_by=NULL,customer_revision=customer_revision+1 WHERE id=?",[req.user.id]);
     });
     return ok(res, { id }, editing ? 200 : 201);
   }
@@ -91,8 +96,9 @@ export function accountRouter(pool, authenticate) {
       await connection.execute("SELECT id FROM users WHERE id=? FOR UPDATE", [req.user.id]);
       const [result] = await connection.execute("DELETE FROM user_addresses WHERE id=? AND user_id=?", [id,req.user.id]);
       if (!result.affectedRows) fail(404,"NOT_FOUND","Address not found.");
-      const [remaining] = await connection.execute("SELECT id,is_default FROM user_addresses WHERE user_id=? ORDER BY created_at,id", [req.user.id]);
-      if (remaining.length && !remaining.some(address => address.is_default)) await connection.execute("UPDATE user_addresses SET is_default=TRUE WHERE id=? AND user_id=?", [remaining[0].id,req.user.id]);
+      const [remaining] = await connection.execute("SELECT id,is_default,address_type FROM user_addresses WHERE user_id=? ORDER BY created_at,id", [req.user.id]);
+      for(const type of [null,'Billing','Shipping']) { const group=remaining.filter(address=>(address.address_type??null)===type); if(group.length&&!group.some(address=>address.is_default))await connection.execute("UPDATE user_addresses SET is_default=TRUE WHERE id=? AND user_id=?",[group[0].id,req.user.id]); }
+      await connection.execute("UPDATE users SET updated_by=NULL,customer_revision=customer_revision+1 WHERE id=?",[req.user.id]);
     });
     return res.status(204).end();
   });
