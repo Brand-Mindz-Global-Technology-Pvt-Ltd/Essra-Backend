@@ -7,3 +7,33 @@ test('mail retries temporary failures, includes the code in email, and never log
 test('permanent SMTP rejection is not reported as successful delivery',async()=>{
  let calls=0;const mailer=createSignupMailer(config,{logger:{info(){},error(){}},transportFactory:async()=>({sendMail:async()=>{calls++;throw Object.assign(Error('denied'),{code:'EAUTH'});},close(){}})});await assert.rejects(mailer.sendSignupCode('recipient@example.invalid','123456'),error=>error.status===503&&error.code==='EMAIL_UNAVAILABLE');assert.equal(calls,1);
 });
+
+
+test('Google linking emails use the same absolute UTC expiry for initial, short-lived and resent codes', async () => {
+ const messages=[];
+ const mailer=createSignupMailer(config,{logger:{info(){},error(){}},transportFactory:()=>({sendMail:async message=>{messages.push(message);return {accepted:['recipient@example.invalid'],rejected:[]};},close(){}})});
+ const expiry=new Date('2026-12-11T10:02:00.000Z');
+ // The timestamp remains truthful even if delivery occurs after expiry.
+ for(const code of ['123456','234567','345678']) await mailer.sendSignupCode('recipient@example.invalid',code,{purpose:'google-link',expiresAt:expiry.toISOString()});
+ for(const message of messages){
+  for(const body of [message.text,message.html]){
+   assert.match(body,/expires at 2026-12-11 10:02:00 UTC/);
+   assert.match(body,/Resending does not extend the original expiry/);
+   assert.match(body,/If that time has passed, choose Google sign-in again/);
+   assert.doesNotMatch(body,/expires in|10 minutes/);
+  }
+  assert.equal(message.to.address,'recipient@example.invalid');
+ }
+ for(const expiresAt of [undefined,'invalid']){
+  await mailer.sendSignupCode('recipient@example.invalid','456789',{purpose:'google-link',expiresAt});
+  for(const body of [messages.at(-1).text,messages.at(-1).html]){
+   assert.match(body,/original verification expiry/);assert.match(body,/Resending does not extend/);assert.doesNotMatch(body,/Invalid Date|10 minutes/);
+  }
+ }
+ // Unrelated registration/admin email wording remains unchanged.
+ for(const purpose of ['signup','admin-login']){
+  await mailer.sendSignupCode('recipient@example.invalid','567890',{purpose});
+  assert.match(messages.at(-1).text,/It expires in 10 minutes/);
+  assert.match(messages.at(-1).html,/expires in <strong>10 minutes/);
+ }
+});

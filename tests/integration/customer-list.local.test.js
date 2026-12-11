@@ -200,6 +200,7 @@ test(
               sub: "local-google",
               email: "new-google@example.invalid",
               email_verified: true,
+              iss: 'https://accounts.google.com', aud: config.GOOGLE_CLIENT_ID, iat: Math.floor(Date.now()/1000)-10, exp: Math.floor(Date.now()/1000)+3600,
               name: "Google Customer",
             }),
           },

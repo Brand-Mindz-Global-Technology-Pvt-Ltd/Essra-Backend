@@ -1,3 +1,5 @@
+import { verifiedGoogleIdentity, pendingAdminCustomer } from '../googleIdentity.js';
+import { createGoogleCustomerVerification } from '../googleCustomerVerification.js';
 import { customerRegistrationFor } from '../customerRegistration.js';
 import { lockActiveCustomer } from '../customerSession.js';
 import { Router } from "express";
@@ -69,6 +71,7 @@ export function authMiddleware(pool, config) {
 }
 export function authRouter(pool, config, authenticate, mailer, { verifyGoogleToken } = {}) {
   const verification = createSignupVerification(pool,config,mailer);
+  const googleVerification = createGoogleCustomerVerification(pool,config,mailer);
   const router = Router();
   router.get('/config', (_req, res) => {
     ok(res, { googleClientId: config.GOOGLE_CLIENT_ID || null });
@@ -183,48 +186,21 @@ export function authRouter(pool, config, authenticate, mailer, { verifyGoogleTok
   });
 
   router.post("/google", limiter, async (req, res) => {
-    if (!config.GOOGLE_CLIENT_ID)
-      fail(
-        503,
-        "GOOGLE_NOT_CONFIGURED",
-        "Google sign-in is not available yet.",
-      );
-    const { credential } = parse(
-      z.object({ credential: text(12000) }).strict(),
-      req.body,
-    );
-    let payload;
-    try {
-      if (verifyGoogleToken) payload = await verifyGoogleToken(credential);
-      else {
-      const { OAuth2Client } = await import("google-auth-library");
-      const ticket = await new OAuth2Client(
-        config.GOOGLE_CLIENT_ID,
-      ).verifyIdToken({
-        idToken: credential,
-        audience: config.GOOGLE_CLIENT_ID,
-      });
-      payload = ticket.getPayload();
-      }
-    } catch {
-      fail(
-        401,
-        "INVALID_GOOGLE_CREDENTIAL",
-        "Google sign-in could not be verified.",
-      );
-    }
-    if (payload?.email_verified !== true || !payload.email || !payload.sub)
-      fail(
-        401,
-        "INVALID_GOOGLE_CREDENTIAL",
-        "A verified Google email is required.",
-      );
-    const user = await transaction(pool, async (connection) => {
+    const { credential } = parse(z.object({ credential: text(12000) }).strict(),req.body);
+    const payload = await verifiedGoogleIdentity(credential,config,verifyGoogleToken);
+    const resolveUser = () => transaction(pool, async (connection) => {
       const [linked] = await connection.execute(
         "SELECT * FROM users WHERE google_sub=? FOR UPDATE",
         [payload.sub],
       );
-      if (linked.length) return linked[0];
+      if (linked.length) {
+        // A subject is stable, but never merge a conflicting email/customer pair.
+        if (linked[0].email?.toLowerCase() !== payload.email) {
+          const [conflicts] = await connection.execute('SELECT id FROM users WHERE email=? AND id<>? FOR UPDATE',[payload.email,linked[0].id]);
+          if (conflicts.length) fail(409,'GOOGLE_IDENTITY_CONFLICT','This Google identity conflicts with an existing customer. Please contact ESSRA.');
+        }
+        return linked[0];
+      }
       const [existing] = await connection.execute(
         "SELECT * FROM users WHERE email=? FOR UPDATE",
         [payload.email.toLowerCase()],
@@ -233,6 +209,7 @@ export function authRouter(pool, config, authenticate, mailer, { verifyGoogleTok
         const account = existing[0];
         if (!account.active)
           fail(401, "INVALID_CREDENTIALS", "Account access is unavailable.");
+        if (pendingAdminCustomer(account)) return { verificationCustomerId: account.id };
         // Only Google-authoritative Gmail ownership can link an already verified
         // local account. A third-party email claim alone is not sufficient.
         if (!account.email_verified_at || account.google_sub || !payload.email.toLowerCase().endsWith('@gmail.com'))
@@ -266,9 +243,33 @@ export function authRouter(pool, config, authenticate, mailer, { verifyGoogleTok
       );
       return created;
     });
+    let user;
+    try { user = await resolveUser(); }
+    catch(error) {
+      // Concurrent registration may have committed this same subject/email.
+      // Reread through the normal conflict policy; never merge on the error.
+      if(error.code !== 'ER_DUP_ENTRY')throw error;
+      user = await resolveUser();
+    }
+    if (user.verificationCustomerId)
+      return ok(res,await googleVerification.start(payload,user.verificationCustomerId),202);
     if (!user.active)
       fail(401, "INVALID_CREDENTIALS", "Account access is unavailable.");
     return createSession(req, res, user);
+  });
+
+  router.post('/google/link/verify',limiter,async(req,res)=>{
+    const input=parse(z.object({challengeId:z.string().uuid(),otp:z.string().regex(/^[0-9]{6}$/),phone:z.string().trim().min(1).max(30),phoneCountry:z.string().max(100).optional()}).strict(),req.body);
+    const user={};
+    try { return await createSession(req,res,user,200,connection=>googleVerification.consume(connection,input,user)); }
+    catch(error) {
+      if(error.code==='ER_DUP_ENTRY')fail(409,'GOOGLE_IDENTITY_CONFLICT','This Google identity is already linked. Please contact ESSRA.');
+      throw error;
+    }
+  });
+  router.post('/google/link/resend',limiter,async(req,res)=>{
+    const {challengeId}=parse(z.object({challengeId:z.string().uuid()}).strict(),req.body);
+    return ok(res,await googleVerification.resend(challengeId),202);
   });
 
   router.get("/me", authenticate, (req, res) =>

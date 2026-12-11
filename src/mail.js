@@ -96,12 +96,23 @@ export function createSignupMailer(
         transport.close();
       }
     },
-    async sendSignupCode(email, code, { purpose = "signup" } = {}) {
+    async sendSignupCode(email, code, { purpose = "signup", expiresAt } = {}) {
       const admin = purpose === "admin-login";
+      const googleLink = purpose === "google-link";
       const destination = admin
         ? "ESSRA admin sign-in page"
-        : "ESSRA signup page";
-      const action = admin ? "admin sign-in" : "ESSRA account";
+        : googleLink ? "ESSRA Google account verification page" : "ESSRA signup page";
+      const action = admin ? "admin sign-in" : googleLink ? "Google account linking" : "ESSRA account";
+      // Absolute server expiry stays accurate after delivery delays and resends.
+      const expiry = expiresAt == null ? null : new Date(expiresAt);
+      const expiryTime = expiry && Number.isFinite(expiry.getTime())
+        ? `${expiry.toISOString().slice(0, 19).replace('T', ' ')} UTC`
+        : null;
+      const linkExpiry = expiryTime
+        ? `This code expires at ${expiryTime}.`
+        : 'This code uses the original verification expiry.';
+      const linkExpiryMessage = `${linkExpiry} Resending does not extend the original expiry. If that time has passed, choose Google sign-in again to request a new verification.`;
+
       if (!configured)
         throw new ApiError(
           503,
@@ -127,8 +138,8 @@ export function createSignupMailer(
               "Auto-Submitted": "auto-generated",
               "X-Auto-Response-Suppress": "All",
             },
-            text: `Your ESSRA verification code is ${code}.\n\nEnter this six-digit code on the ${destination}. It expires in 10 minutes. Do not share it with anyone.\n\nIf you did not request ${action}, ignore this email.`,
-            html: `<!doctype html><html><body style="margin:0;background:#fbfbf9;font-family:Arial,sans-serif;color:#202020"><div style="max-width:480px;margin:32px auto;padding:32px;background:white;border:1px solid #e8dec8;border-radius:16px"><p style="color:#bf0013;font-size:22px;font-weight:700">ESSRA</p><h1 style="font-size:24px">Verify your email</h1><p>Enter this six-digit code on the ${destination}:</p><p style="padding:20px;background:#fbf9f2;border-radius:8px;color:#8c1116;font-size:36px;font-weight:700;letter-spacing:8px;text-align:center">${code}</p><p>This code expires in <strong>10 minutes</strong>. Only the latest code works.</p><p style="font-size:13px;color:#68635f">Never share this code. If you did not request ${action}, ignore this email.</p></div></body></html>`,
+            text: `Your ESSRA verification code is ${code}.\n\nEnter this six-digit code on the ${destination}. ${googleLink ? linkExpiryMessage : "It expires in 10 minutes."} Do not share it with anyone.\n\nIf you did not request ${action}, ignore this email.`,
+            html: `<!doctype html><html><body style="margin:0;background:#fbfbf9;font-family:Arial,sans-serif;color:#202020"><div style="max-width:480px;margin:32px auto;padding:32px;background:white;border:1px solid #e8dec8;border-radius:16px"><p style="color:#bf0013;font-size:22px;font-weight:700">ESSRA</p><h1 style="font-size:24px">Verify your email</h1><p>Enter this six-digit code on the ${destination}:</p><p style="padding:20px;background:#fbf9f2;border-radius:8px;color:#8c1116;font-size:36px;font-weight:700;letter-spacing:8px;text-align:center">${code}</p><p>${googleLink ? linkExpiryMessage : "This code expires in <strong>10 minutes</strong>."} Only the latest code works.</p><p style="font-size:13px;color:#68635f">Never share this code. If you did not request ${action}, ignore this email.</p></div></body></html>`,
           });
           if (!result.accepted?.length || result.rejected?.length)
             throw Object.assign(new Error("Email rejected"), {

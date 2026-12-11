@@ -185,6 +185,7 @@ test(
             sub: "google-local",
             email: googleEmail,
             email_verified: true,
+              iss: 'https://accounts.google.com', aud: config.GOOGLE_CLIENT_ID, iat: Math.floor(Date.now()/1000)-10, exp: Math.floor(Date.now()/1000)+3600,
             name: "Google User",
           }),
         }),
@@ -471,7 +472,9 @@ test(
             "POST",
             { "Content-Type": "application/json" },
           );
-          assert.equal(blockedGoogle.status, 409);
+          assert.equal(blockedGoogle.status, 202);
+          assert.equal((await blockedGoogle.json()).data.purpose, 'google-link');
+          assert.equal(blockedGoogle.headers.get('set-cookie'), null);
           await pool.execute(
             "INSERT INTO account_orders(id,user_id,order_number,status,currency,total,items) VALUES(?,?,?,'pending','INR',100,'[]')",
             [randomUUID(), emailId, "OFFLINE-PRESERVED"],

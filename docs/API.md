@@ -284,3 +284,14 @@ migration are introduced. See `docs/MIGRATION_RECOVERY.md` for runner attempt
 metadata and explicit recovery. Applied migrations 013-015 remain byte-for-byte
 unchanged. Run all DB integration suites with `node scripts/test-local-integration.js`,
 never an environment-loading npm integration command during local-only QA.
+
+
+## Local Google activation enhancement (not deployed)
+
+A matching credential-free Admin customer can now activate through Google without
+new signup/password details. Initial Google sign-in returns a typed 202 google-link
+challenge; recorded-mobile confirmation plus an emailed code completes linking and
+session creation atomically. Already linked subjects and new Website Google signup
+retain their existing flows. See [Google customer linking](GOOGLE_CUSTOMER_LINK.md)
+for policy, endpoints, data preservation, migration 016 and local test instructions.
+No previous migration or OAuth credential is changed.

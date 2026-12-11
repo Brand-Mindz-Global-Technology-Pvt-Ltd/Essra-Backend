@@ -7,7 +7,7 @@ import { errorHandler } from '../src/http.js';
 
 test('verified Gmail links the existing verified customer and creates a usable session', async (t) => {
   const user = { id: 'customer-id', name: 'Existing Customer', email: 'customer@gmail.com', username: 'customer', phone: '+4915112345678', password_hash: 'retained-password-hash', email_verified_at: new Date(), active: 1, google_sub: null };
-  let payload = { email: user.email, email_verified: true, sub: 'verified-google-sub' }, session, writes = 0;
+  let payload = { iss:'https://accounts.google.com',aud:'web-client.apps.googleusercontent.com',iat:Math.floor(Date.now()/1000)-10,exp:Math.floor(Date.now()/1000)+3600,email: user.email, email_verified: true, sub: 'verified-google-sub' }, session, writes = 0;
   const execute = async (sql, params = []) => {
     assert.doesNotMatch(sql, /INSERT INTO users|admin/);
     if(sql.startsWith('SELECT id,active FROM users'))return [[user]];

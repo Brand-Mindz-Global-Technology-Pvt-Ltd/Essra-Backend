@@ -145,6 +145,7 @@ test(
               sub: "test-google-sub",
               email: "customer@gmail.com",
               email_verified: true,
+              iss: 'https://accounts.google.com', aud: config.GOOGLE_CLIENT_ID, iat: Math.floor(Date.now()/1000)-10, exp: Math.floor(Date.now()/1000)+3600,
             }),
           },
         ),
