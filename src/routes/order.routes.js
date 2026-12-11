@@ -1,4 +1,5 @@
 import { orderChannelFor, orderChannelDetails } from '../orderChannel.js';
+import { validateAddress } from '../customerValidation.js';
 import { Router } from 'express';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -8,12 +9,14 @@ import { parse,text,ok,fail } from '../http.js';
 const inputSchema=z.object({
  requestId:z.string().uuid(),expectedTotal:z.number().nonnegative().max(100000000).optional(),
  items:z.array(z.object({productId:text(100),quantity:z.number().int().min(1).max(99)}).strict()).min(1).max(100),
- delivery:z.object({name:text(100),email:z.string().trim().email().max(254),phone:text(30),address:text(250),city:text(100),region:text(100),postalCode:text(100),country:text(100)}).strict(),
+ delivery:z.object({name:text(100),email:z.string().trim().email().max(254),phone:text(30),address:text(250),city:text(100),region:text(100),postalCode:z.string().trim().max(20),country:text(100)}).strict(),
 }).strict();
 export function orderRouter(pool){
  const router=Router();
  router.post('/',async(req,res)=>{
   const input=parse(inputSchema,req.body);
+  const address=validateAddress({phone:input.delivery.phone,line1:input.delivery.address,country:input.delivery.country,postalCode:input.delivery.postalCode});
+  input.delivery={...input.delivery,phone:address.phone,country:address.country,postalCode:address.postalCode};
   const ids=input.items.map(item=>item.productId);
   if(new Set(ids).size!==ids.length)fail(422,'INVALID_ITEMS','Choose unique products for this order.');
   const number=`ESSRA-${input.requestId}`;
@@ -27,9 +30,11 @@ export function orderRouter(pool){
     const product=rows.find(row=>row.id===item.productId);
     if(!product||!product.active||!product.in_stock||product.category_active===0)fail(409,'PRODUCT_UNAVAILABLE','One or more products are no longer available. Refresh your cart.');
     const unitCents=Math.round(Number(product.price)*100);
+    if(!Number.isSafeInteger(unitCents)||unitCents<0)fail(409,'PRODUCT_UNAVAILABLE','A product price could not be confirmed.');
     return {productId:item.productId,name:product.name,quantity:item.quantity,unitPrice:unitCents/100,lineTotal:unitCents*item.quantity/100};
    });
    const total=items.reduce((sum,item)=>sum+Math.round(item.lineTotal*100),0)/100;
+   if(!Number.isFinite(total)||total>100000000)fail(422,'ORDER_LIMIT','This order exceeds the supported order amount. Contact support.');
    if(input.expectedTotal!=null&&Math.round(input.expectedTotal*100)!==Math.round(total*100))fail(409,'PRICE_CHANGED','Product prices have changed. Review your updated cart before placing the order.');
    const id=randomUUID();
    await connection.execute("INSERT INTO account_orders(id,user_id,order_number,status,currency,total,subtotal,payment_status,payment_method,shipping_address,items,order_channel) VALUES(?,?,?,'pending','INR',?,?,'unpaid','cash_on_delivery',?,?,?)",[id,req.user.id,number,total,total,JSON.stringify({...input.delivery,recipient:input.delivery.name,line1:input.delivery.address}),JSON.stringify(items),orderChannelFor('website-checkout')]);

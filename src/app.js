@@ -13,7 +13,7 @@ import { createSignupMailer } from "./mail.js";
 import { contactRouter } from "./routes/contact.routes.js";
 import { productRouter } from './routes/product.routes.js';
 
-export function createApp({ pool, config, logRequests = true, mailer = createSignupMailer(config) }) {
+export function createApp({ pool, config, logRequests = true, mailer = createSignupMailer(config), sms }) {
   const app = express();
   app.disable("x-powered-by");
   if (config.TRUST_PROXY_HOPS) app.set("trust proxy", config.TRUST_PROXY_HOPS);
@@ -86,13 +86,6 @@ export function createApp({ pool, config, logRequests = true, mailer = createSig
       fail(503, "NOT_READY", "Database is unavailable.");
     }
   });
-  // Brief release guard while schema 019 and its matching application are installed.
-  app.use((req,res,next)=>{
-    const accountWrite=!['GET','HEAD','OPTIONS'].includes(req.method) && /^\/api\/v1\/account(?:\/|$)/.test(req.path) && !(req.method==='POST' && /^\/api\/v1\/account\/orders\/?$/.test(req.path));
-    const registration=req.method==='POST' && /^\/api\/v1\/auth\/(signup(?:\/(verify|resend))?|google(?:\/.*)?)$/.test(req.path);
-    if(accountWrite || registration) return res.status(503).set('Cache-Control','no-store').json({error:{code:'SECTION2_RELEASE_MAINTENANCE',message:'Account updates are briefly paused. Please try again shortly.'}});
-    next();
-  });
   const authenticate = authMiddleware(pool, config);
   app.use("/api/v1", (req, res, next) => {
     // Account responses must never be cached by shared proxies.
@@ -114,7 +107,7 @@ export function createApp({ pool, config, logRequests = true, mailer = createSig
   app.use("/api/v1/auth", authRouter(pool, config, authenticate, mailer));
   app.use('/api/v1/catalog/products',productRouter(pool,{publicRead:true}));
   app.use('/api/v1/contact', contactRouter(mailer));
-  app.use("/api/v1/account", accountRouter(pool, authenticate));
+  app.use("/api/v1/account", accountRouter(pool, authenticate, config, sms));
   const authenticateAdmin = adminMiddleware(pool, config);
   app.use("/api/v1/admin/auth", adminAuthRouter(pool, config, authenticateAdmin, { mailer }));
   app.use("/api/v1/admin", adminRouter(pool, config, authenticateAdmin));

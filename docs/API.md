@@ -336,3 +336,11 @@ be edited/deleted, and completed refunds cannot exceed verified collections.
 This records existing evidence only and initiates no payment or refund.
 See SECTION1_FINANCIAL_IMPLEMENTATION.md for definitions, trust/completeness,
 limits, API/frontend details, tests, manual review and schema-018 rollback.
+
+## Section 2 website account extension
+
+See SECTION2_WEBSITE_CUSTOMER_IMPLEMENTATION.md for consent, mobile verification,
+address type/landmark, customer-owned product reports, staff review, new API bodies,
+SMS fail-closed provider contract and schema019 deployment/rollback constraints.
+Customer order responses exclude internal notes, product support reports and
+financial audit evidence. Existing website payment scope remains unpaid COD.

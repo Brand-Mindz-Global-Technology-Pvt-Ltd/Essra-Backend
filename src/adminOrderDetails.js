@@ -14,10 +14,12 @@ export async function adminOrderDetails(pool, id, customerId) {
     "SELECT i.id,i.product_id,i.sku,i.product_name,i.quantity,i.unit_price,i.line_total,p.image,p.weight FROM account_order_items i LEFT JOIN products p ON p.id=i.product_id WHERE i.order_id=? ORDER BY i.id",
     [id],
   );
+  const [productIssues]=await pool.execute('SELECT id,item_id itemId,issue_type issueType,description,created_at createdAt FROM customer_product_issues WHERE order_id=? ORDER BY created_at,id',[id]);
   const legacy =
     typeof row.items === "string" ? JSON.parse(row.items) : row.items;
   return {
     id: row.id,
+    productIssues,
     number: row.order_number,
     ...orderChannelDetails(row.order_channel),
     invoiceNumber: `INV-${row.order_number}`,

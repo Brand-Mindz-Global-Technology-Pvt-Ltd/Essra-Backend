@@ -30,14 +30,16 @@ export function createSignupVerification(pool,config,mailer){
       await transaction(pool,async connection=>{
         const [users]=await connection.execute("SELECT id,email,username,phone_e164,registration_source,password_hash,google_sub,active FROM users WHERE email=? OR username=? OR phone_e164=? FOR UPDATE",[input.email,username,normalized.number]);
         const candidate=users.find(user=>user.email===input.email&&user.phone_e164===normalized.number&&user.registration_source==='Admin'&&user.active&&!user.username&&!user.password_hash&&!user.google_sub);
-        if(users.length&&(!candidate||users.some(user=>user.id!==candidate.id)))fail(409,"CONFLICT","An account with those details already exists. Use the recorded email and international mobile, or contact support to verify your customer record.");
-        input.linkUserId=candidate?.id||null;
+        // Public initiation does not disclose which customer identities exist.
+        // Every syntactically valid request must prove email ownership first.
+        // Conflicting records can never be merged by this path.
+        input.linkUserId=candidate&&users.every(user=>user.id===candidate.id)?candidate.id:null;
         const [rows]=await connection.execute("SELECT * FROM signup_verifications WHERE email=? FOR UPDATE",[input.email]);
         const old=rows[0],sameWindow=old && now-new Date(old.send_window_start)<3600000;
         if(old && now-new Date(old.last_sent_at)<60000)fail(429,"OTP_COOLDOWN","Please wait 60 seconds before requesting another code.");
         if(sameWindow && old.send_count>=5)fail(429,"OTP_SEND_LIMIT","Too many verification emails. Please try again in an hour.");
         if(old)await connection.execute("DELETE FROM signup_verifications WHERE id=?",[old.id]);
-        await connection.execute("INSERT INTO signup_verifications(id,email,name,phone,username,password_hash,otp_hash,attempts,expires_at,last_sent_at,send_window_start,send_count,link_user_id) VALUES(?,?,?,?,?,?,?,0,?,?,?,?,?)",[id,input.email,input.name,input.phone,username,hash,otpHash,expires,now,sameWindow?old.send_window_start:now,sameWindow?old.send_count+1:1,input.linkUserId]);
+        await connection.execute("INSERT INTO signup_verifications(id,email,name,phone,username,password_hash,otp_hash,attempts,expires_at,last_sent_at,send_window_start,send_count,link_user_id,consent_at,consent_version) VALUES(?,?,?,?,?,?,?,0,?,?,?,?,?,?,?)",[id,input.email,input.name,input.phone,username,hash,otpHash,expires,now,sameWindow?old.send_window_start:now,sameWindow?old.send_count+1:1,input.linkUserId,input.consentAccepted===true?now:null,input.consentAccepted===true?"terms-privacy-2026-12":null]);
       });
       const row={id,email:input.email,otp_hash:otpHash,expires_at:expires};await deliver(row,otp);return challenge(row);
     },
@@ -74,9 +76,12 @@ export function createSignupVerification(pool,config,mailer){
         await connection.execute('UPDATE users SET username=?,password_hash=?,email_verified_at=UTC_TIMESTAMP(),updated_by=NULL,customer_revision=customer_revision+1 WHERE id=?',[row.username,row.password_hash,existing.id]);
         Object.assign(user,{id:existing.id,name:existing.name,email:existing.email,username:row.username,phone:existing.phone});
       } else {
+        const [conflicts]=await connection.execute('SELECT id FROM users WHERE email=? OR username=? OR phone_e164=? FOR UPDATE',[row.email,row.username,normalized.number]);
+        if(conflicts.length){await connection.execute('DELETE FROM signup_verifications WHERE id=?',[challengeId]);return {status:409,code:'REGISTRATION_UNAVAILABLE',message:'These details cannot be used for a new account. Please sign in or contact support.'};}
         Object.assign(user,{name:row.name,email:row.email,username:row.username,phone:normalized.number});
         await connection.execute("INSERT INTO users(id,name,username,email,phone,password_hash,email_verified_at,registration_source,phone_e164,phone_country) VALUES(?,?,?,?,?,?,UTC_TIMESTAMP(),?,?,?)",[user.id,row.name,row.username,row.email,normalized.number,row.password_hash,customerRegistrationFor('website').registrationSource,normalized.number,normalized.country]);
       }
+      if(row.consent_at&&row.consent_version)await connection.execute("INSERT INTO customer_consents(id,user_id,policy_version,accepted_at,method) VALUES(?,?,?,?,'EmailOTP')",[randomUUID(),user.id,row.consent_version,row.consent_at]);
       await connection.execute("DELETE FROM signup_verifications WHERE id=?",[challengeId]);
       return null;
     },

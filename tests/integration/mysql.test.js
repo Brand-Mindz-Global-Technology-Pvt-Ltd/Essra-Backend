@@ -56,6 +56,7 @@ test(
       });
     }
     const response = await request("/auth/signup", "POST", {
+      consentAccepted:true,
       name: "Integration Customer",
       email: `${suffix}@example.com`,
       phone: "+49 151 12345678",

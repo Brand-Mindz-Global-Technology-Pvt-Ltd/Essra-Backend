@@ -7,7 +7,7 @@ const id='11111111-1111-4111-8111-111111111111';
 test('OTP is keyed, expires, counts wrong guesses, locks after five, and consumes only on success',async()=>{
  const row={id,email:'otp@example.invalid',name:'OTP User',phone:'+4915112345678',username:'otp-user',password_hash:'scrypt$stored-password-hash',mail_status:"accepted",otp_hash:otpDigest(secret,id,'123456'),attempts:0,expires_at:new Date(Date.now()+600000)};
  const calls=[];let removed=false;
- const connection={execute:async(sql,values)=>{calls.push({sql,values});if(sql.startsWith('SELECT'))return removed?[[]]:[[row]];if(sql.startsWith('UPDATE signup_verifications SET attempts'))row.attempts++;if(sql.startsWith('DELETE'))removed=true;return [[]];}};
+ const connection={execute:async(sql,values)=>{calls.push({sql,values});if(sql.startsWith('SELECT id FROM users'))return [[]];if(sql.startsWith('SELECT'))return removed?[[]]:[[row]];if(sql.startsWith('UPDATE signup_verifications SET attempts'))row.attempts++;if(sql.startsWith('DELETE'))removed=true;return [[]];}};
  const verification=createSignupVerification({}, {OTP_SECRET:secret},{configured:true});
  assert.notEqual(otpDigest(secret,id,'123456'),otpDigest('a-different-secret',id,'123456'));assert.notEqual(row.otp_hash,'123456');
  for(let i=0;i<5;i++)assert.equal((await verification.consume(connection,{challengeId:id,otp:'000000'},{})).status,400);

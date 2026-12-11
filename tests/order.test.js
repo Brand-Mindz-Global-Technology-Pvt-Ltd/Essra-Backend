@@ -6,6 +6,7 @@ import { errorHandler } from '../src/http.js';
 
 test('cash on delivery orders use server prices, atomic writes and idempotent customer-scoped retries', async t => {
   const insertChannel = calls => calls.find(call=>call.sql.startsWith('INSERT INTO account_orders')).params.at(-1);
+  let fixturePrice='199.00';
   const calls = []; let saved = null; let commits = 0; let rollback = 0;
   const connection = {
     beginTransaction: async () => {}, commit: async () => { commits++; },
@@ -15,7 +16,7 @@ test('cash on delivery orders use server prices, atomic writes and idempotent cu
       if(sql.startsWith('SELECT id,active FROM users'))return [[{id:'customer-id',active:1}]];
       if(sql.startsWith('SELECT token_hash,csrf_token FROM sessions'))return [[{token_hash:'a'.repeat(64),csrf_token:'test-csrf'}]];
       if (sql.startsWith('SELECT id,order_number')) return [saved ? [saved] : []];
-      if (sql.startsWith('SELECT p.id')) return [[{id:'samba-rava',name:'Samba Rava',price:'199.00',active:1,in_stock:1}]];
+      if (sql.startsWith('SELECT p.id')) return [[{id:'samba-rava',name:'Samba Rava',price:fixturePrice,active:1,in_stock:1}]];
       if (sql.startsWith('INSERT INTO account_orders')) saved = {id:params[0],order_number:params[2],order_channel:params.at(-1)};
       return [[]];
     },
@@ -37,6 +38,9 @@ test('cash on delivery orders use server prices, atomic writes and idempotent cu
   assert.equal((await post({...body,items:[{productId:'samba-rava',quantity:1,price:1}]})).status,422);
   const changed=await post({...body,expectedTotal:1});assert.equal(changed.status,409);assert.equal((await changed.json()).error.code,'PRICE_CHANGED');
   assert.equal(calls.some(call=>call.sql.startsWith('INSERT INTO account_orders')),false);
+  fixturePrice='-1.00';assert.equal((await post(body)).status,409);
+  fixturePrice='99999999.99';assert.equal((await post(body)).status,422);
+  fixturePrice='199.00';
   const first=await post(body); assert.equal(first.status,201);
   const data=(await first.json()).data;
   assert.equal(data.channel,'Online');assert.equal(data.orderSource,'Website');assert.equal(insertChannel(calls),'Online');
@@ -49,5 +53,5 @@ test('cash on delivery orders use server prices, atomic writes and idempotent cu
   assert.equal(commits,2);
   saved=null;
   connection.execute=async()=>{throw new Error('write failed');};
-  assert.equal((await post(body)).status,500); assert.equal(rollback,3);
+  assert.equal((await post(body)).status,500); assert.equal(rollback,5);
 });

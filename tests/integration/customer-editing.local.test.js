@@ -203,7 +203,7 @@ test(
         fetch(base + path, {
           method,
           headers: custom,
-          body: JSON.stringify(body),
+          body: JSON.stringify(path==="/auth/signup"?{...body,consentAccepted:true}:path==="/auth/google"?{name:"Website Google Customer",phone:"+4915112345688",consentAccepted:true,...body}:body),
         });
       const detail = async (id) =>
         (
@@ -564,7 +564,10 @@ test(
             "POST",
             { "Content-Type": "application/json" },
           );
-          assert.equal(noEmail.status, 409);
+          assert.equal(noEmail.status, 202);
+          const pending=(await noEmail.json()).data;
+          const cannotMerge=await send('/auth/signup/verify',{challengeId:pending.challengeId,otp:codes.get('new@example.invalid')},'POST',{'Content-Type':'application/json'});
+          assert.equal(cannotMerge.status,409);
         },
       );
       await t.test(

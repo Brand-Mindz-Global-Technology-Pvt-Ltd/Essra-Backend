@@ -143,7 +143,9 @@ test(
         await new Promise((done) => server.once("listening", done));
         base = `http://127.0.0.1:${server.address().port}`;
       };
+      let websitePhone=1000;
       const request = async (path, body, extra = {}) => {
+        if(path==="/auth/google")body={name:"Website Google Customer",phone:"+91987654"+(websitePhone++),consentAccepted:true,...body};
         const response = await fetch(base + path, {
           method: body ? "POST" : "GET",
           headers: { "Content-Type": "application/json", ...extra },
@@ -282,6 +284,9 @@ test(
         async () => {
           await freshApi();
           const customer = await create(null);
+          const unaccepted=await request('/auth/google',{credential:'signed-local-test-token',consentAccepted:false,phone:undefined});
+          assert.equal(unaccepted.status,422);
+          assert.equal(unaccepted.error.code,'GOOGLE_REGISTRATION_REQUIRED');
           const result = await begin();
           assert.equal(result.status, 200);
           assert.notEqual(result.data.user.id, customer.id);
@@ -299,6 +304,8 @@ test(
             [result.data.user.id],
           );
           assert.equal(newUser.registration_source, "Website");
+          const [[consent]]=await pool.execute('SELECT COUNT(*) n FROM customer_consents WHERE user_id=?',[result.data.user.id]);
+          assert.equal(consent.n,1);
         },
       );
       await t.test(

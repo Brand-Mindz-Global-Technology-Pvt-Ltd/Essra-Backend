@@ -314,7 +314,7 @@ test(
           const response = await fetch(base + "/auth/google", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ credential: "local-only" }),
+            body: JSON.stringify({ credential: "local-only",name:"Website Google Customer",phone:"+4915112345688",consentAccepted:true }),
           });
           assert.equal(response.status, 200);
           const [[google]] = await pool.execute(

@@ -241,7 +241,7 @@ test(
                 address: "Local street",
                 city: "City",
                 region: "Region",
-                postalCode: "10000",
+                postalCode: "627011",
                 country: "India",
               },
             },

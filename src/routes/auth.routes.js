@@ -1,5 +1,6 @@
 import { verifiedGoogleIdentity, pendingAdminCustomer } from '../googleIdentity.js';
 import { createGoogleCustomerVerification } from '../googleCustomerVerification.js';
+import { normalizedOrFail } from '../customerValidation.js';
 import { customerRegistrationFor } from '../customerRegistration.js';
 import { lockActiveCustomer } from '../customerSession.js';
 import { Router } from "express";
@@ -135,6 +136,7 @@ export function authRouter(pool, config, authenticate, mailer, { verifyGoogleTok
     const input = parse(
       z
         .object({
+          consentAccepted:z.literal(true),
           name: text(100),
           phone,
           phoneCountry: z.string().max(100).optional(),
@@ -186,7 +188,7 @@ export function authRouter(pool, config, authenticate, mailer, { verifyGoogleTok
   });
 
   router.post("/google", limiter, async (req, res) => {
-    const { credential } = parse(z.object({ credential: text(12000) }).strict(),req.body);
+    const { credential, phone:registrationPhone, name:registrationName, consentAccepted } = parse(z.object({ credential: text(12000), phone:z.string().max(30).optional(),name:text(100).optional(),consentAccepted:z.boolean().optional() }).strict(),req.body);
     const payload = await verifiedGoogleIdentity(credential,config,verifyGoogleToken);
     const resolveUser = () => transaction(pool, async (connection) => {
       const [linked] = await connection.execute(
@@ -221,26 +223,30 @@ export function authRouter(pool, config, authenticate, mailer, { verifyGoogleTok
         await connection.execute("UPDATE users SET google_sub=? WHERE id=? AND google_sub IS NULL", [payload.sub, account.id]);
         return { ...account, google_sub: payload.sub };
       }
+      if(consentAccepted!==true||!registrationPhone)fail(422,'GOOGLE_REGISTRATION_REQUIRED','Enter your mobile number and accept the Terms and Privacy Policy to create your account.');
+      const mobile=normalizedOrFail(registrationPhone);
+      const fullName=parse(text(100),registrationName||payload.name);
       const created = {
         id: randomUUID(),
-        name: (payload.name || payload.email.split("@")[0]).slice(0, 100),
+        name: fullName,
         username: `essra_${newToken().slice(0, 12)}`,
         email: payload.email.toLowerCase(),
-        phone: null,
+        phone: mobile.number,
 
         active: true,
       };
       await connection.execute(
-        "INSERT INTO users(id,name,username,email,google_sub,email_verified_at,registration_source) VALUES(?,?,?,?,?,UTC_TIMESTAMP(),?)",
+        "INSERT INTO users(id,name,username,email,google_sub,email_verified_at,registration_source,phone,phone_e164,phone_country) VALUES(?,?,?,?,?,UTC_TIMESTAMP(),?,?,?,?)",
         [
           created.id,
           created.name,
           created.username,
           created.email,
           payload.sub,
-          customerRegistrationFor('website').registrationSource,
+          customerRegistrationFor('website').registrationSource, mobile.number,mobile.number,mobile.country,
         ],
       );
+      await connection.execute("INSERT INTO customer_consents(id,user_id,policy_version,accepted_at,method) VALUES(?,?,?,UTC_TIMESTAMP(),'Google')",[randomUUID(),created.id,'terms-privacy-2026-12']);
       return created;
     });
     let user;

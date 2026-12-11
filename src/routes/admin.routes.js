@@ -18,6 +18,12 @@ const paging = z.object({
 export function adminRouter(pool, config, authenticate) {
   const router = Router();
   router.use(authenticate);
+  router.get('/product-issues',async(req,res)=>{
+    const {page,pageSize}=parse(paging,req.query);
+    const [[count]]=await pool.execute('SELECT COUNT(*) total FROM customer_product_issues');
+    const [items]=await pool.execute(`SELECT r.id,r.order_id orderId,r.user_id customerId,r.item_id itemId,r.issue_type issueType,r.description,r.created_at createdAt FROM customer_product_issues r ORDER BY r.created_at DESC,r.id DESC LIMIT ${pageSize} OFFSET ${(page-1)*pageSize}`);
+    return ok(res,{items,total:Number(count.total),page,pageSize});
+  });
   router.use("/orders", orderFinancialRouter(pool,config));
   router.use("/categories", categoryRouter(pool));
   router.use('/products',productRouter(pool));

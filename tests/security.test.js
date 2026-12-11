@@ -140,3 +140,17 @@ test("deadlocked transactions are rolled back and retried within a bounded limit
     "release",
   ]);
 });
+
+test("MariaDB snapshot conflicts restart the whole transaction and retain the three-attempt bound", async () => {
+  for (const failures of [2, 3]) {
+    let attempts = 0, commits = 0, rollbacks = 0, releases = 0;
+    const pool = { getConnection: async () => ({ beginTransaction: async () => {}, commit: async () => { commits++; }, rollback: async () => { rollbacks++; }, release: () => { releases++; } }) };
+    const run = () => transaction(pool, async () => { attempts++; if (attempts <= failures) throw Object.assign(new Error("isolated snapshot conflict"), { code: "ER_CHECKREAD" }); return "current committed state"; });
+    if (failures === 2) assert.equal(await run(), "current committed state");
+    else await assert.rejects(run, error => error.code === "ER_CHECKREAD");
+    assert.equal(attempts, 3);
+    assert.equal(rollbacks, failures);
+    assert.equal(commits, failures === 2 ? 1 : 0);
+    assert.equal(releases, 3);
+  }
+});

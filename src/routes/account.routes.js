@@ -1,5 +1,7 @@
 import { orderChannelDetails } from '../orderChannel.js';
-import { normalizedOrFail } from '../customerValidation.js';
+import { mobileChangeRouter } from './mobileChange.routes.js';
+import { lockCheckoutSession } from '../customerSession.js';
+import { normalizedOrFail, validateAddress } from '../customerValidation.js';
 import { Router } from "express";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -8,7 +10,7 @@ import { transaction } from "../db.js";
 import { orderRouter } from "./order.routes.js";
 
 const phone = text(30).refine(value => /^\+?[\d ().-]+$/.test(value) && value.replace(/\D/g, "").length >= 7 && value.replace(/\D/g, "").length <= 15, "Enter a valid phone number.");
-const addressSchema = z.object({ label: text(40), recipient: text(100), phone, line1: text(200), line2: z.string().trim().max(200).default(""), city: text(100), region: text(100), postalCode: text(20), country: text(100), isDefault: z.boolean().default(false) }).strict();
+const addressSchema = z.object({ label: text(40), recipient: text(100), phone, line1: text(200), line2: z.string().trim().max(200).default(""), city: text(100), region: text(100), postalCode: z.string().trim().max(20).default(""), country: text(100), isDefault: z.boolean().default(false), addressType:z.enum(["Billing","Shipping"]).nullable().optional(), landmark:z.string().trim().max(150).default("") }).strict();
 const idSchema = z.string().uuid();
 
 function publicAddress(row) {
@@ -41,9 +43,10 @@ export function decodeAvatar(value) {
   return bytes;
 }
 
-export function accountRouter(pool, authenticate) {
+export function accountRouter(pool, authenticate, config={}, sms) {
   const router = Router();
   router.use(authenticate);
+  router.use("/mobile", mobileChangeRouter(pool,config,sms));
   router.use("/orders", orderRouter(pool));
   router.get("/", async (req, res) => {
     const [[users], [addresses]] = await Promise.all([
@@ -55,36 +58,46 @@ export function accountRouter(pool, authenticate) {
     return ok(res, { user: { id: user.id, name: user.name, username: user.username, email: user.email, phone: user.phone, createdAt: user.created_at, avatar: user.avatar_data && user.avatar_mime === "image/jpeg" ? `data:image/jpeg;base64,${user.avatar_data.toString("base64")}` : null }, addresses: addresses.map(publicAddress) });
   });
   router.patch("/", async (req, res) => {
-    const input = parse(z.object({ name: text(100), phone }).strict(), req.body);
-    const normalized=normalizedOrFail(input.phone);
-    await pool.execute("UPDATE users SET name=?,phone=?,phone_e164=?,phone_country=?,updated_by=NULL,customer_revision=customer_revision+1 WHERE id=?", [input.name, normalized.number, normalized.number, normalized.country, req.user.id]);
+    const input = parse(z.object({ name: text(100), phone:z.string().max(30).optional() }).strict(), req.body);
+    await transaction(pool,async connection=>{
+      await lockCheckoutSession(connection,req.user,req.get('X-CSRF-Token'));
+      const [[current]]=await connection.execute('SELECT phone FROM users WHERE id=?',[req.user.id]);
+      if(input.phone && normalizedOrFail(input.phone).number!==current.phone)fail(422,'MOBILE_VERIFICATION_REQUIRED','Use Change Mobile Number to verify a new number.');
+      await connection.execute("UPDATE users SET name=?,updated_by=NULL,customer_revision=customer_revision+1 WHERE id=?",[input.name,req.user.id]);
+    });
     return ok(res, { saved: true });
   });
   router.put("/avatar", async (req, res) => {
     const input = parse(z.object({ image: z.string().max(90000) }).strict(), req.body);
     const bytes = decodeAvatar(input.image);
-    await pool.execute("UPDATE users SET avatar_data=?,avatar_mime='image/jpeg' WHERE id=?", [bytes, req.user.id]);
+    await transaction(pool,async c=>{await lockCheckoutSession(c,req.user,req.get('X-CSRF-Token'));await c.execute("UPDATE users SET avatar_data=?,avatar_mime='image/jpeg' WHERE id=?",[bytes,req.user.id]);});
     return ok(res, { saved: true });
   });
   router.delete("/avatar", async (req, res) => {
-    await pool.execute("UPDATE users SET avatar_data=NULL,avatar_mime=NULL WHERE id=?", [req.user.id]);
+    await transaction(pool,async c=>{await lockCheckoutSession(c,req.user,req.get('X-CSRF-Token'));await c.execute("UPDATE users SET avatar_data=NULL,avatar_mime=NULL WHERE id=?",[req.user.id]);});
     return res.status(204).end();
   });
   async function saveAddress(req, res, editing) {
-    const input = parse(addressSchema, req.body);
+    const input = validateAddress(parse(addressSchema, req.body));
     const id = editing ? parse(idSchema, req.params.id) : randomUUID();
     await transaction(pool, async connection => {
-      await connection.execute("SELECT id FROM users WHERE id=? FOR UPDATE", [req.user.id]);
+      await lockCheckoutSession(connection,req.user,req.get('X-CSRF-Token'));
       const [addresses] = await connection.execute("SELECT id,is_default,address_type FROM user_addresses WHERE user_id=?", [req.user.id]);
       if (editing && !addresses.some(address => address.id === id)) fail(404, "NOT_FOUND", "Address not found.");
       if (!editing && addresses.length >= 10) fail(409, "ADDRESS_LIMIT", "You can save up to 10 addresses.");
-      const type=editing?addresses.find(address=>address.id===id)?.address_type??null:'Shipping';
+      const oldAddress=addresses.find(address=>address.id===id);
+      const type=input.addressType===undefined?(editing?oldAddress?.address_type??null:'Shipping'):input.addressType;
+      if(!editing&&type===null)fail(422,'ADDRESS_TYPE_REQUIRED','Choose Billing or Shipping.');
       const sameType=addresses.filter(address=>(address.address_type??null)===type);
-      const isDefault = input.isDefault || sameType.length === 0 || Boolean(addresses.find(address => address.id === id)?.is_default);
+      const isDefault = input.isDefault || sameType.length === 0 || Boolean(oldAddress?.is_default&&(oldAddress.address_type??null)===type);
       if (isDefault) await connection.execute("UPDATE user_addresses SET is_default=FALSE WHERE user_id=? AND address_type<=>?", [req.user.id,type]);
-      const values = [input.label,input.recipient,input.phone,input.line1,input.line2,input.city,input.region,input.postalCode,input.country,isDefault];
-      if (editing) await connection.execute("UPDATE user_addresses SET label=?,recipient=?,phone=?,line1=?,line2=?,city=?,region=?,postal_code=?,country=?,is_default=? WHERE id=? AND user_id=?", [...values,id,req.user.id]);
-      else await connection.execute("INSERT INTO user_addresses(label,recipient,phone,line1,line2,city,region,postal_code,country,is_default,id,user_id,address_type) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", [...values,id,req.user.id,type]);
+      const values = [input.label,input.recipient,input.phone,input.line1,input.line2,input.city,input.region,input.postalCode,input.country,isDefault,type,input.landmark];
+      if (editing) await connection.execute("UPDATE user_addresses SET label=?,recipient=?,phone=?,line1=?,line2=?,city=?,region=?,postal_code=?,country=?,is_default=?,address_type=?,landmark=? WHERE id=? AND user_id=?", [...values,id,req.user.id]);
+      else await connection.execute("INSERT INTO user_addresses(label,recipient,phone,line1,line2,city,region,postal_code,country,is_default,address_type,landmark,id,user_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)", [...values,id,req.user.id]);
+      for(const purpose of [null,'Billing','Shipping']) {
+        const [group]=await connection.execute('SELECT id,is_default FROM user_addresses WHERE user_id=? AND address_type<=>? ORDER BY created_at,id',[req.user.id,purpose]);
+        if(group.length&&!group.some(a=>a.is_default))await connection.execute('UPDATE user_addresses SET is_default=TRUE WHERE id=?',[group[0].id]);
+      }
       await connection.execute("UPDATE users SET updated_by=NULL,customer_revision=customer_revision+1 WHERE id=?",[req.user.id]);
     });
     return ok(res, { id }, editing ? 200 : 201);
@@ -94,7 +107,7 @@ export function accountRouter(pool, authenticate) {
   router.delete("/addresses/:id", async (req,res) => {
     const id = parse(idSchema,req.params.id);
     await transaction(pool, async connection => {
-      await connection.execute("SELECT id FROM users WHERE id=? FOR UPDATE", [req.user.id]);
+      await lockCheckoutSession(connection,req.user,req.get('X-CSRF-Token'));
       const [result] = await connection.execute("DELETE FROM user_addresses WHERE id=? AND user_id=?", [id,req.user.id]);
       if (!result.affectedRows) fail(404,"NOT_FOUND","Address not found.");
       const [remaining] = await connection.execute("SELECT id,is_default,address_type FROM user_addresses WHERE user_id=? ORDER BY created_at,id", [req.user.id]);
@@ -103,23 +116,41 @@ export function accountRouter(pool, authenticate) {
     });
     return res.status(204).end();
   });
+  router.post('/orders/:id/issues',async(req,res)=>{
+    const orderId=parse(idSchema,req.params.id);
+    const input=parse(z.object({requestId:z.string().uuid(),itemId:z.string().uuid(),issueType:z.enum(['Quality','Damaged packaging','Wrong product','Other']),description:text(3000).min(10)}).strict(),req.body);
+    const report=await transaction(pool,async c=>{
+      await lockCheckoutSession(c,req.user,req.get('X-CSRF-Token'));
+      const [orders]=await c.execute("SELECT id FROM account_orders WHERE id=? AND user_id=? AND LOWER(status)<>'test'",[orderId,req.user.id]);
+      if(!orders.length)fail(404,'NOT_FOUND','Order not found.');
+      const [items]=await c.execute('SELECT id FROM account_order_items WHERE id=? AND order_id=?',[input.itemId,orderId]);
+      if(!items.length)fail(422,'INVALID_ITEM','Select a product from this order.');
+      const [old]=await c.execute('SELECT id,order_id,item_id,issue_type,description FROM customer_product_issues WHERE user_id=? AND request_id=?',[req.user.id,input.requestId]);
+      if(old.length){const row=old[0];if(row.order_id!==orderId||row.item_id!==input.itemId||row.issue_type!==input.issueType||row.description!==input.description)fail(409,'REQUEST_CONFLICT','This request reference has already been used.');return {id:row.id};}
+      const [[count]]=await c.execute('SELECT COUNT(*) total FROM customer_product_issues WHERE user_id=? AND created_at>DATE_SUB(UTC_TIMESTAMP(),INTERVAL 1 HOUR)',[req.user.id]);
+      if(count.total>=5)fail(429,'REPORT_LIMIT','Too many reports. Please try again later.');
+      const [duplicate]=await c.execute('SELECT id FROM customer_product_issues WHERE user_id=? AND item_id=? AND issue_type=? AND description=?',[req.user.id,input.itemId,input.issueType,input.description]);
+      if(duplicate.length)return duplicate[0];
+      const id=randomUUID();await c.execute('INSERT INTO customer_product_issues(id,user_id,order_id,item_id,request_id,issue_type,description) VALUES(?,?,?,?,?,?,?)',[id,req.user.id,orderId,input.itemId,input.requestId,input.issueType,input.description]);return {id};
+    });return ok(res,{reference:report.id,message:'Report received for manual support review. No return, replacement or refund has been approved.'},201);
+  });
   router.get("/orders", async (req,res) => {
     const {page} = parse(z.object({page:z.coerce.number().int().min(1).max(100000).default(1)}).strict(),req.query);
     const pageSize = 10, offset = (page-1)*pageSize;
-    const [[count]] = await pool.execute("SELECT COUNT(*) total FROM account_orders WHERE user_id=?",[req.user.id]);
-    const [rows] = await pool.query("SELECT id,order_channel,order_number,status,currency,total,items,created_at FROM account_orders WHERE user_id=? ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?",[req.user.id,pageSize,offset]);
+    const [[count]] = await pool.execute("SELECT COUNT(*) total FROM account_orders WHERE user_id=? AND LOWER(status)<>'test'",[req.user.id]);
+    const [rows] = await pool.query("SELECT id,order_channel,order_number,status,payment_status,currency,total,items,created_at FROM account_orders WHERE user_id=? AND LOWER(status)<>'test' ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?",[req.user.id,pageSize,offset]);
     const [lineItems] = rows.length ? await pool.query("SELECT id,order_id,product_name,quantity,unit_price,line_total FROM account_order_items WHERE order_id IN (?) ORDER BY id",[rows.map(row=>row.id)]) : [[]];
-    return ok(res,{items:rows.map(row=>({id:row.id,number:row.order_number,...orderChannelDetails(row.order_channel),status:row.status,currency:row.currency,total:row.total,items:lineItems.some(item=>item.order_id===row.id)?lineItems.filter(item=>item.order_id===row.id).map(item=>({id:item.id,name:item.product_name,quantity:item.quantity,unitPrice:item.unit_price,lineTotal:item.line_total})):typeof row.items==='string'?JSON.parse(row.items):row.items,createdAt:row.created_at})),total:Number(count.total),page,pageSize});
+    return ok(res,{items:rows.map(row=>({id:row.id,number:row.order_number,...orderChannelDetails(row.order_channel),status:row.status,paymentStatus:row.payment_status,currency:row.currency,total:row.total,items:lineItems.some(item=>item.order_id===row.id)?lineItems.filter(item=>item.order_id===row.id).map(item=>({id:item.id,name:item.product_name,quantity:item.quantity,unitPrice:item.unit_price,lineTotal:item.line_total})):typeof row.items==='string'?JSON.parse(row.items):row.items,createdAt:row.created_at})),total:Number(count.total),page,pageSize});
   });
   router.get("/orders/:id", async (req,res) => {
     const id = parse(idSchema,req.params.id);
-    const [rows] = await pool.execute("SELECT id,order_channel,order_number,status,currency,total,subtotal,shipping_amount,tax_amount,discount_amount,payment_status,payment_method,shipping_address,tracking_number,shipped_at,delivered_at,created_at,updated_at,items FROM account_orders WHERE id=? AND user_id=?",[id,req.user.id]);
+    const [rows] = await pool.execute("SELECT id,order_channel,order_number,status,currency,total,subtotal,shipping_amount,tax_amount,discount_amount,payment_status,payment_method,shipping_address,tracking_number,shipped_at,delivered_at,created_at,updated_at,items FROM account_orders WHERE id=? AND user_id=? AND LOWER(status)<>'test'",[id,req.user.id]);
     const row = rows[0];
     if(!row) fail(404,"NOT_FOUND","Order not found.");
     const [items] = await pool.execute("SELECT id,product_id,product_name,sku,quantity,unit_price,line_total FROM account_order_items WHERE order_id=? ORDER BY id",[id]);
     const legacyItems = typeof row.items === "string" ? JSON.parse(row.items) : row.items;
     return ok(res,{
-      id:row.id,number:row.order_number,...orderChannelDetails(row.order_channel),invoiceNumber:`INV-${row.order_number}`,customer:req.user.name,email:req.user.email,status:row.status,currency:row.currency,total:row.total,
+      id:row.id,number:row.order_number,...orderChannelDetails(row.order_channel),invoiceNumber:`INV-${row.order_number}`,invoiceAvailable:!/^test$/i.test(row.status),customer:req.user.name,email:req.user.email,status:row.status,currency:row.currency,total:row.total,
       subtotal:row.subtotal,shipping:row.shipping_amount,tax:row.tax_amount,discount:row.discount_amount,
       paymentStatus:row.payment_status,paymentMethod:row.payment_method,
       shippingAddress:typeof row.shipping_address === "string"?JSON.parse(row.shipping_address):row.shipping_address,

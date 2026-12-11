@@ -14,7 +14,7 @@
     "db:status": "node --env-file-if-exists=.env scripts/migrate.js --status",
     "db:import-products": "node --env-file-if-exists=.env scripts/import-existing-products.js",
     "admin:provision": "node --env-file-if-exists=.env scripts/provision-admin.js",
-    "test": "node --test tests/*.test.js",
+    "test": "node --test --test-concurrency=1 tests/*.test.js",
     "test:integration": "node --env-file-if-exists=.env --test tests/integration/*.test.js",
     "check": "node scripts/check.js"
   },
