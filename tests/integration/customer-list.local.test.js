@@ -231,15 +231,8 @@ test(
           assert.equal(buyer.totalOrders, 6);
           assert.equal(buyer.customerType, "Online");
           assert.equal(buyer.lastOrderAt, "2026-01-07T10:00:00.000Z");
-          assert.deepEqual(buyer.purchaseTotals, [
-            { currency: "EUR", amount: "20.20", limitation: null },
-            { currency: "INR", amount: "100.10", limitation: null },
-            {
-              currency: "USD",
-              amount: null,
-              limitation: "Refund amount unavailable",
-            },
-          ]);
+          assert.deepEqual(buyer.purchaseTotals.map(row=>[row.currency,row.amount]), [['EUR',null],['INR',null],['USD',null]]);
+          assert.ok(buyer.purchaseTotals.every(row=>row.limitation==='Financial history incomplete'));
           assert.equal(buyer.unknownPaymentOrders, 1);
           assert.equal("password_hash" in buyer, false);
           assert.equal((await get("search=4915123456789")).total, 1);

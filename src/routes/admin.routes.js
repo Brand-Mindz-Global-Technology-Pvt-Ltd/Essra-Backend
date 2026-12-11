@@ -1,3 +1,5 @@
+import { orderFinancialRouter } from './orderFinancial.routes.js';
+import { orderChannelDetails } from '../orderChannel.js';
 import { adminOrderDetails } from '../adminOrderDetails.js';
 import { Router } from "express";
 import { z } from "zod";
@@ -16,6 +18,7 @@ const paging = z.object({
 export function adminRouter(pool, config, authenticate) {
   const router = Router();
   router.use(authenticate);
+  router.use("/orders", orderFinancialRouter(pool,config));
   router.use("/categories", categoryRouter(pool));
   router.use('/products',productRouter(pool));
   router.get("/orders/:id", async (req, res) => {
@@ -23,8 +26,8 @@ export function adminRouter(pool, config, authenticate) {
     return ok(res,await adminOrderDetails(pool,id));
   });
   router.get("/orders", async (req, res) => {
-    const { page, pageSize, search, status } = parse(
-      paging.extend({ status: z.string().trim().max(30).default("") }),
+    const { page, pageSize, search, status, channel } = parse(
+      paging.extend({ status: z.string().trim().max(30).default(""), channel: z.enum(["", "Online", "Offline", "Unverified"]).default("") }).strict(),
       req.query,
     );
     const conditions = [], params = [];
@@ -36,11 +39,12 @@ export function adminRouter(pool, config, authenticate) {
       conditions.push("o.status=?");
       params.push(status);
     }
+    if (channel) { conditions.push("o.order_channel=?"); params.push(channel); }
     const where = conditions.length ? ` WHERE ${conditions.join(" AND ")}` : "";
     const source = "FROM account_orders o JOIN users u ON u.id=o.user_id";
     const [[count]] = await pool.execute(`SELECT COUNT(*) total ${source}${where}`, params);
     const [rows] = await pool.execute(
-      `SELECT o.id,o.order_number,o.total,o.currency,o.created_at,o.status,u.name customer ${source}${where} ORDER BY o.created_at DESC,o.id DESC LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`,
+      `SELECT o.id,o.order_number,o.total,o.currency,o.created_at,o.status,o.order_channel,u.name customer ${source}${where} ORDER BY o.created_at DESC,o.id DESC LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`,
       params,
     );
     const [statuses] = await pool.execute("SELECT DISTINCT status FROM account_orders ORDER BY status");
@@ -48,6 +52,7 @@ export function adminRouter(pool, config, authenticate) {
       items: rows.map(row => ({
         id: row.id,
         number: row.order_number,
+        ...orderChannelDetails(row.order_channel),
         customer: row.customer,
         total: Number(row.total),
         currency: row.currency,

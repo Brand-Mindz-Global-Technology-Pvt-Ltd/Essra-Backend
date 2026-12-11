@@ -1,3 +1,4 @@
+import { orderChannelDetails } from '../orderChannel.js';
 import { normalizedOrFail } from '../customerValidation.js';
 import { Router } from "express";
 import { randomUUID } from "node:crypto";
@@ -106,19 +107,19 @@ export function accountRouter(pool, authenticate) {
     const {page} = parse(z.object({page:z.coerce.number().int().min(1).max(100000).default(1)}).strict(),req.query);
     const pageSize = 10, offset = (page-1)*pageSize;
     const [[count]] = await pool.execute("SELECT COUNT(*) total FROM account_orders WHERE user_id=?",[req.user.id]);
-    const [rows] = await pool.query("SELECT id,order_number,status,currency,total,items,created_at FROM account_orders WHERE user_id=? ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?",[req.user.id,pageSize,offset]);
+    const [rows] = await pool.query("SELECT id,order_channel,order_number,status,currency,total,items,created_at FROM account_orders WHERE user_id=? ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?",[req.user.id,pageSize,offset]);
     const [lineItems] = rows.length ? await pool.query("SELECT id,order_id,product_name,quantity,unit_price,line_total FROM account_order_items WHERE order_id IN (?) ORDER BY id",[rows.map(row=>row.id)]) : [[]];
-    return ok(res,{items:rows.map(row=>({id:row.id,number:row.order_number,status:row.status,currency:row.currency,total:row.total,items:lineItems.some(item=>item.order_id===row.id)?lineItems.filter(item=>item.order_id===row.id).map(item=>({id:item.id,name:item.product_name,quantity:item.quantity,unitPrice:item.unit_price,lineTotal:item.line_total})):typeof row.items==='string'?JSON.parse(row.items):row.items,createdAt:row.created_at})),total:Number(count.total),page,pageSize});
+    return ok(res,{items:rows.map(row=>({id:row.id,number:row.order_number,...orderChannelDetails(row.order_channel),status:row.status,currency:row.currency,total:row.total,items:lineItems.some(item=>item.order_id===row.id)?lineItems.filter(item=>item.order_id===row.id).map(item=>({id:item.id,name:item.product_name,quantity:item.quantity,unitPrice:item.unit_price,lineTotal:item.line_total})):typeof row.items==='string'?JSON.parse(row.items):row.items,createdAt:row.created_at})),total:Number(count.total),page,pageSize});
   });
   router.get("/orders/:id", async (req,res) => {
     const id = parse(idSchema,req.params.id);
-    const [rows] = await pool.execute("SELECT id,order_number,status,currency,total,subtotal,shipping_amount,tax_amount,discount_amount,payment_status,payment_method,shipping_address,tracking_number,shipped_at,delivered_at,created_at,updated_at,items FROM account_orders WHERE id=? AND user_id=?",[id,req.user.id]);
+    const [rows] = await pool.execute("SELECT id,order_channel,order_number,status,currency,total,subtotal,shipping_amount,tax_amount,discount_amount,payment_status,payment_method,shipping_address,tracking_number,shipped_at,delivered_at,created_at,updated_at,items FROM account_orders WHERE id=? AND user_id=?",[id,req.user.id]);
     const row = rows[0];
     if(!row) fail(404,"NOT_FOUND","Order not found.");
     const [items] = await pool.execute("SELECT id,product_id,product_name,sku,quantity,unit_price,line_total FROM account_order_items WHERE order_id=? ORDER BY id",[id]);
     const legacyItems = typeof row.items === "string" ? JSON.parse(row.items) : row.items;
     return ok(res,{
-      id:row.id,number:row.order_number,invoiceNumber:`INV-${row.order_number}`,customer:req.user.name,email:req.user.email,status:row.status,currency:row.currency,total:row.total,
+      id:row.id,number:row.order_number,...orderChannelDetails(row.order_channel),invoiceNumber:`INV-${row.order_number}`,customer:req.user.name,email:req.user.email,status:row.status,currency:row.currency,total:row.total,
       subtotal:row.subtotal,shipping:row.shipping_amount,tax:row.tax_amount,discount:row.discount_amount,
       paymentStatus:row.payment_status,paymentMethod:row.payment_method,
       shippingAddress:typeof row.shipping_address === "string"?JSON.parse(row.shipping_address):row.shipping_address,

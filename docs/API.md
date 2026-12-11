@@ -295,3 +295,44 @@ session creation atomically. Already linked subjects and new Website Google sign
 retain their existing flows. See [Google customer linking](GOOGLE_CUSTOMER_LINK.md)
 for policy, endpoints, data preservation, migration 016 and local test instructions.
 No previous migration or OAuth credential is changed.
+
+
+## Local Order Channel Tracking (pending review)
+
+Migration 017 adds immutable persisted order channels. Website checkout writes
+Online / Website regardless of payment method or customer source. Historical
+records remain Unverified; no automatic provenance backfill is justified.
+Admin order reads accept `channel=Online|Offline|Unverified` and return channel,
+orderSource and channelLabel. Customer summaries return database-backed Online,
+Offline and Unverified counts using the existing total-order policy. No offline
+order creation or channel-edit endpoint is added.
+See [ORDER_CHANNEL_TRACKING.md](ORDER_CHANNEL_TRACKING.md) for contract, migration,
+recovery/rollback limitations and manual verification. Local only; not deployed.
+
+
+## Local Section 1 verified financial records (migration 018; not deployed)
+
+This supersedes the earlier unavailable-refund/status-based purchase contract.
+Total Purchase Amount / Total Spend uses verified Net Spend per currency:
+Completed Payment amounts minus Completed Refund amounts. Status labels and
+cancellation alone do not create financial evidence. Pending/Failed records are
+excluded; completed refunds on cancelled orders remain included.
+
+Existing purchaseTotals entries now include amount (net), grossPaidAmount,
+refundedAmount, netSpend, financialDataComplete, incompleteOrders and labelled
+verified-record subtotals. Missing historical reconciliation means main totals
+are null, not zero. Customer Profile refundedAmounts is a per-currency array.
+Customer counts, channels, addresses, notes, invoices and tracking are preserved.
+
+Admin-only endpoints under the existing authenticated/CSRF boundary:
+- GET/POST /api/v1/admin/orders/:id/financial-records
+- PATCH /api/v1/admin/orders/:id/financial-records/:recordId (Pending to final)
+- PUT /api/v1/admin/orders/:id/financial-reconciliation
+
+POST accepts reference, kind, status, decimal-string amount, currency,
+transactionAt and evidenceReference. Source/actor are backend-owned. Matching
+reference retries are idempotent; conflicting reuse is 409. Final records cannot
+be edited/deleted, and completed refunds cannot exceed verified collections.
+This records existing evidence only and initiates no payment or refund.
+See SECTION1_FINANCIAL_IMPLEMENTATION.md for definitions, trust/completeness,
+limits, API/frontend details, tests, manual review and schema-018 rollback.

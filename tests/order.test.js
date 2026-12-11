@@ -5,6 +5,7 @@ import { accountRouter } from '../src/routes/account.routes.js';
 import { errorHandler } from '../src/http.js';
 
 test('cash on delivery orders use server prices, atomic writes and idempotent customer-scoped retries', async t => {
+  const insertChannel = calls => calls.find(call=>call.sql.startsWith('INSERT INTO account_orders')).params.at(-1);
   const calls = []; let saved = null; let commits = 0; let rollback = 0;
   const connection = {
     beginTransaction: async () => {}, commit: async () => { commits++; },
@@ -15,7 +16,7 @@ test('cash on delivery orders use server prices, atomic writes and idempotent cu
       if(sql.startsWith('SELECT token_hash,csrf_token FROM sessions'))return [[{token_hash:'a'.repeat(64),csrf_token:'test-csrf'}]];
       if (sql.startsWith('SELECT id,order_number')) return [saved ? [saved] : []];
       if (sql.startsWith('SELECT p.id')) return [[{id:'samba-rava',name:'Samba Rava',price:'199.00',active:1,in_stock:1}]];
-      if (sql.startsWith('INSERT INTO account_orders')) saved = {id:params[0],order_number:params[2]};
+      if (sql.startsWith('INSERT INTO account_orders')) saved = {id:params[0],order_number:params[2],order_channel:params.at(-1)};
       return [[]];
     },
   };
@@ -38,6 +39,7 @@ test('cash on delivery orders use server prices, atomic writes and idempotent cu
   assert.equal(calls.some(call=>call.sql.startsWith('INSERT INTO account_orders')),false);
   const first=await post(body); assert.equal(first.status,201);
   const data=(await first.json()).data;
+  assert.equal(data.channel,'Online');assert.equal(data.orderSource,'Website');assert.equal(insertChannel(calls),'Online');
   assert.equal(data.status,'pending'); assert.equal(data.paymentStatus,'unpaid');
   const insert=calls.find(call=>call.sql.startsWith('INSERT INTO account_orders'));
   assert.equal(insert.params[1],'customer-id'); assert.equal(insert.params[3],398);

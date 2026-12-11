@@ -1,3 +1,4 @@
+import { orderChannelFor, orderChannelDetails } from '../orderChannel.js';
 import { Router } from 'express';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -19,8 +20,8 @@ export function orderRouter(pool){
   const order=await transaction(pool,async connection=>{
    // Validate again after locking: middleware authentication can now be stale.
    await lockCheckoutSession(connection,req.user,req.get('X-CSRF-Token'));
-   const [existing]=await connection.execute('SELECT id,order_number,total FROM account_orders WHERE order_number=? AND user_id=?',[number,req.user.id]);
-   if(existing.length)return {id:existing[0].id,number:existing[0].order_number,total:Number(existing[0].total)};
+   const [existing]=await connection.execute('SELECT id,order_number,total,order_channel FROM account_orders WHERE order_number=? AND user_id=?',[number,req.user.id]);
+   if(existing.length)return {id:existing[0].id,number:existing[0].order_number,total:Number(existing[0].total),...orderChannelDetails(existing[0].order_channel)};
    const [rows]=await connection.execute(`SELECT p.id,p.name,p.price,p.active,p.in_stock,c.active category_active FROM products p LEFT JOIN category c ON c.id=p.category_id WHERE p.id IN (${ids.map(()=>'?').join(',')}) ORDER BY p.id FOR UPDATE`,ids);
    const items=input.items.map(item=>{
     const product=rows.find(row=>row.id===item.productId);
@@ -31,9 +32,10 @@ export function orderRouter(pool){
    const total=items.reduce((sum,item)=>sum+Math.round(item.lineTotal*100),0)/100;
    if(input.expectedTotal!=null&&Math.round(input.expectedTotal*100)!==Math.round(total*100))fail(409,'PRICE_CHANGED','Product prices have changed. Review your updated cart before placing the order.');
    const id=randomUUID();
-   await connection.execute("INSERT INTO account_orders(id,user_id,order_number,status,currency,total,subtotal,payment_status,payment_method,shipping_address,items) VALUES(?,?,?,'pending','INR',?,?,'unpaid','cash_on_delivery',?,?)",[id,req.user.id,number,total,total,JSON.stringify({...input.delivery,recipient:input.delivery.name,line1:input.delivery.address}),JSON.stringify(items)]);
+   await connection.execute("INSERT INTO account_orders(id,user_id,order_number,status,currency,total,subtotal,payment_status,payment_method,shipping_address,items,order_channel) VALUES(?,?,?,'pending','INR',?,?,'unpaid','cash_on_delivery',?,?,?)",[id,req.user.id,number,total,total,JSON.stringify({...input.delivery,recipient:input.delivery.name,line1:input.delivery.address}),JSON.stringify(items),orderChannelFor('website-checkout')]);
+   await connection.execute("INSERT INTO order_financial_reconciliations(order_id,history_complete,source,evidence_reference) VALUES(?,TRUE,'WebsiteCheckout',?)",[id,'checkout:'+input.requestId]);
    for(const item of items)await connection.execute('INSERT INTO account_order_items(id,order_id,product_id,product_name,quantity,unit_price) VALUES(?,?,?,?,?,?)',[randomUUID(),id,item.productId,item.name,item.quantity,item.unitPrice]);
-   return {id,number,total};
+   return {id,number,total,...orderChannelDetails(orderChannelFor('website-checkout'))};
   });
   return ok(res,{...order,currency:'INR',status:'pending',paymentStatus:'unpaid'},201);
  });

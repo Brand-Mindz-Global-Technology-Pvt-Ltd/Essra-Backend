@@ -51,12 +51,12 @@ test('Section 1.3 profile and history use customer-owned persisted records and s
    const summary=await get(`/admin/customers/${buyerId}/summary`),list=await get(`/admin/customers?search=${buyerId}`);
    assert.equal(summary.totalOrders,6);assert.equal(summary.cancelledOrders,1);assert.equal(summary.lastPurchaseAt,'2026-01-04T10:00:00.000Z');
    assert.deepEqual(summary.purchaseTotals,list.items[0].purchaseTotals);assert.equal(summary.totalOrders,list.items[0].totalOrders);
-   assert.deepEqual(summary.purchaseTotals,[{currency:'EUR',amount:'20.20',limitation:null},{currency:'INR',amount:'100.10',limitation:null},{currency:'USD',amount:null,limitation:'Refund amount unavailable'}]);
-   assert.equal(summary.onlineOrders,null);assert.equal(summary.offlineOrders,null);assert.equal(summary.refundedAmounts,null);assert.equal(summary.orderChannelAvailable,false);assert.equal(summary.refundInformationAvailable,false);assert.equal(summary.unknownPaymentOrders,1);
+   assert.deepEqual(summary.purchaseTotals.map(row=>[row.currency,row.amount]),[['EUR',null],['INR',null],['USD',null]]);
+   assert.equal(summary.onlineOrders,0);assert.equal(summary.offlineOrders,0);assert.equal(summary.unverifiedOrders,6);assert.ok(summary.refundedAmounts.every(row=>row.amount===null));assert.equal(summary.orderChannelAvailable,true);assert.equal(summary.refundInformationAvailable,false);assert.equal(summary.unknownPaymentOrders,1);
   });
   await t.test('history pages are customer-scoped and contain snapshots, recorded statuses, invoices and tracking',async()=>{
    const all=await get(`/admin/customers/${buyerId}/orders?pageSize=100`);assert.equal(all.total,6);assert.equal(all.items.some(row=>row.number==='OTHER-ORDER'),false);assert.equal(all.items.some(row=>row.number==='PROFILE-6'),false);
-   assert.ok(all.items.every(row=>row.channel===null)); // COD and Admin source must not imply Offline.
+   assert.ok(all.items.every(row=>row.channel==='Unverified')); // COD and Admin source must not imply Offline.
    assert.equal(all.items.find(row=>row.id===orderIds[0]).items[0].name,'Snapshot Samba Rava');assert.equal(all.items.find(row=>row.id===orderIds[1]).paymentStatus,'unpaid');assert.equal(all.items.find(row=>row.id===orderIds[3]).trackingNumber,'TRACK-LOCAL');
    const first=await get(`/admin/customers/${buyerId}/orders?pageSize=2`),second=await get(`/admin/customers/${buyerId}/orders?pageSize=2&page=2`);assert.equal(first.items.length,2);assert.equal(second.items.length,2);assert.equal(first.items.some(row=>second.items.some(item=>item.id===row.id)),false);
    const detail=await get(`/admin/customers/${buyerId}/orders/${orderIds[0]}`);assert.equal(detail.invoiceNumber,'INV-PROFILE-0');assert.equal(detail.items[0].lineTotal,100.1);assert.equal(detail.email,null);
@@ -65,7 +65,7 @@ test('Section 1.3 profile and history use customer-owned persisted records and s
   });
   await t.test('customers without orders have known zero counts but no invented refunds or channels',async()=>{
    const created=await fetch(base+'/admin/customers',{method:'POST',headers,body:JSON.stringify({name:'No orders',phone:'+919876543214',email:null})});assert.equal(created.status,201);const id=(await created.json()).data.id;
-   const summary=await get(`/admin/customers/${id}/summary`);assert.equal(summary.totalOrders,0);assert.equal(summary.cancelledOrders,0);assert.deepEqual(summary.purchaseTotals,[]);assert.equal(summary.lastPurchaseAt,null);assert.equal(summary.refundedAmounts,null);assert.equal(summary.onlineOrders,null);
+   const summary=await get(`/admin/customers/${id}/summary`);assert.equal(summary.totalOrders,0);assert.equal(summary.cancelledOrders,0);assert.deepEqual(summary.purchaseTotals,[]);assert.equal(summary.lastPurchaseAt,null);assert.ok(summary.refundedAmounts.every(row=>row.amount===null));assert.equal(summary.onlineOrders,0);assert.equal(summary.offlineOrders,0);assert.equal(summary.unverifiedOrders,0);
    const history=await get(`/admin/customers/${id}/orders`);assert.equal(history.total,0);assert.deepEqual(history.items,[]);
   });
   await t.test('existing notes endpoint persists author/date and customer APIs cannot expose private data',async()=>{

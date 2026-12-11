@@ -1,3 +1,4 @@
+import { orderChannelDetails } from '../orderChannel.js';
 import { Router } from "express";
 import { z } from "zod";
 import { parse, ok, fail } from "../http.js";
@@ -21,14 +22,11 @@ export function customerProfileRouter(pool) {
     return ok(res, {
       customerId: id,
       ...totals,
-      onlineOrders: null,
-      offlineOrders: null,
-      refundedAmounts: null,
-      orderChannelAvailable: false,
-      refundInformationAvailable: false,
+      orderChannelAvailable: true,
+      refundInformationAvailable: totals.financialInformationAvailable,
       limitations: [
         ...purchaseLimitations,
-        "Order channels are not recorded. Cash on delivery and registration source do not establish an order channel.",
+        "Historical orders without reliable creation evidence remain Unverified. Payment method and customer registration source do not determine an order channel.",
         "Order counts include unpaid and cancelled records and exclude legacy test orders. Last Purchase Date is the latest recorded paid, non-cancelled purchase.",
       ],
     });
@@ -50,7 +48,7 @@ export function customerProfileRouter(pool) {
       [id],
     );
     const [rows] = await pool.execute(
-      `SELECT id,order_number,status,currency,total,payment_status,payment_method,items,tracking_number,shipped_at,delivered_at,created_at FROM account_orders WHERE user_id=? AND LOWER(status)<>'test' ORDER BY created_at DESC,id DESC LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`,
+      `SELECT id,order_channel,order_number,status,currency,total,payment_status,payment_method,items,tracking_number,shipped_at,delivered_at,created_at FROM account_orders WHERE user_id=? AND LOWER(status)<>'test' ORDER BY created_at DESC,id DESC LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`,
       [id],
     );
     const [items] = rows.length
@@ -69,8 +67,8 @@ export function customerProfileRouter(pool) {
           id: row.id,
           number: row.order_number,
           createdAt: row.created_at,
-          channel: null,
-          channelAvailable: false,
+          ...orderChannelDetails(row.order_channel),
+          channelAvailable: true,
           total: String(row.total),
           currency: row.currency,
           paymentStatus: row.payment_status,
@@ -96,7 +94,7 @@ export function customerProfileRouter(pool) {
       total: Number(count.total),
       page,
       pageSize,
-      orderChannelAvailable: false,
+      orderChannelAvailable: true,
     });
   });
   router.get("/:id/orders/:orderId", async (req, res) => {

@@ -116,12 +116,12 @@ export function customerCsvRow(row) {
       .map(([key]) => {
         let value =
           key === "purchaseBasis"
-            ? "Recorded paid, non-cancelled orders only; verified refund amounts unavailable; missing payment statuses excluded."
+            ? "Verified Net Spend = completed collected payments minus completed refunds, separately by currency; incomplete financial histories unavailable."
             : key === "purchaseTotals"
               ? row.purchaseTotals
                   .map(
                     (total) =>
-                      `${total.currency} ${total.amount ?? "Unavailable (refund amount unknown)"}`,
+                      `${total.currency} ${total.amount ?? "Unavailable (financial history incomplete)"}`,
                   )
                   .join("; ") || "No recorded paid purchases"
               : ["lastOrderAt", "createdAt"].includes(key)

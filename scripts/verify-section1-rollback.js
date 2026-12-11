@@ -1,0 +1,43 @@
+// Local rehearsal only: no .env, no ambient DB configuration, no production host.
+import {readFile,writeFile,realpath} from 'node:fs/promises';
+import {resolve,relative,sep} from 'node:path';
+import {pathToFileURL,fileURLToPath} from 'node:url';
+import {randomUUID,createHash} from 'node:crypto';
+import mysql from 'mysql2/promise';
+import {migrate} from './migrate.js';
+const backend=fileURLToPath(new URL('../',import.meta.url));
+const directory=await realpath(resolve(process.argv[2]||''));
+const allowed=await realpath(resolve(backend,'tmp/section1-rollback'));
+if(relative(allowed,directory).startsWith('..')||!relative(allowed,directory))throw Error('Choose a generated local rollback directory');
+const m=JSON.parse(await readFile(resolve(directory,'manifest.json'),'utf8'));
+for(const label of ['backend','frontend']){
+ const data=await readFile(resolve(directory,m[label+'Archive']));
+ if(createHash('sha256').update(data).digest('hex')!==m[label+'ArchiveSha256'])throw Error('Rollback archive hash mismatch');
+}
+const options={host:'127.0.0.1',port:33317,user:'root',password:'essra_local_test_only',timezone:'Z'},root=await mysql.createConnection(options),name='essra_rollback_test_'+randomUUID().replaceAll('-','');
+let db,server;
+try{
+ await root.query(`CREATE DATABASE \`${name}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`);
+ const config={DB_HOST:options.host,DB_PORT:options.port,DB_USER:options.user,DB_PASSWORD:options.password,DB_NAME:name,DB_SSL:'false'};
+ await migrate(config);
+ const url=path=>pathToFileURL(resolve(directory,'backend-review',path)).href;
+ const {createDatabase}=await import(url('src/database.js'));
+ const {loadConfig}=await import(url('src/config.js'));
+ const {createApp}=await import(url('src/app.js'));
+ const oldConfig=loadConfig({NODE_ENV:'test',...config,DB_PORT:String(options.port),CORS_ORIGINS:'http://127.0.0.1:5173'});
+ db=createDatabase(oldConfig);await db.execute('SELECT 1'); // Exercises original ensureSchema with migration 017.
+ const user=randomUUID(),order=randomUUID();
+ await db.execute("INSERT INTO users(id,name,email) VALUES(?,'Rollback fixture','rollback@example.invalid')",[user]);
+ await db.execute("INSERT INTO account_orders(id,user_id,order_number,status,currency,total,items) VALUES(?,?,'ROLLBACK-LOCAL','pending','INR',10,'[]')",[order,user]);
+ await db.execute("UPDATE account_orders SET status='shipped' WHERE id=?",[order]);
+ const [[row]]=await db.execute('SELECT order_channel FROM account_orders WHERE id=?',[order]);if(row.order_channel!=='Unverified')throw Error('Legacy insert compatibility failed');
+ const app=createApp({pool:db,config:oldConfig,logRequests:false});server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));
+ for(const[path,status]of [['/health/ready',200],['/api/v1/auth/me',401],['/api/v1/admin/auth/me',401]]){
+  const r=await fetch('http://127.0.0.1:'+server.address().port+path);if(r.status!==status)throw Error('Rollback API check failed: '+path);
+ }
+ m.localRehearsal={schema017Readiness:true,legacyOrderInsert:true,statusUpdate:true,unauthenticatedEndpointsProtected:true,verifiedAt:new Date().toISOString()};
+ await writeFile(resolve(directory,'manifest.json'),JSON.stringify(m,null,2));console.log(JSON.stringify(m.localRehearsal));
+}finally{
+ if(server){server.closeAllConnections();await new Promise(r=>server.close(r));}if(db)await db.end();
+ if(!/^essra_rollback_test_[a-f0-9]{32}$/.test(name))throw Error('Unsafe local cleanup');await root.query(`DROP DATABASE \`${name}\``);await root.end();
+}
