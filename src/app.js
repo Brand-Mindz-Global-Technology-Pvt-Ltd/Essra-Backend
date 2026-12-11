@@ -86,6 +86,13 @@ export function createApp({ pool, config, logRequests = true, mailer = createSig
       fail(503, "NOT_READY", "Database is unavailable.");
     }
   });
+  // Brief release guard while schema 019 and its matching application are installed.
+  app.use((req,res,next)=>{
+    const accountWrite=!['GET','HEAD','OPTIONS'].includes(req.method) && /^\/api\/v1\/account(?:\/|$)/.test(req.path) && !(req.method==='POST' && /^\/api\/v1\/account\/orders\/?$/.test(req.path));
+    const registration=req.method==='POST' && /^\/api\/v1\/auth\/(signup(?:\/(verify|resend))?|google(?:\/.*)?)$/.test(req.path);
+    if(accountWrite || registration) return res.status(503).set('Cache-Control','no-store').json({error:{code:'SECTION2_RELEASE_MAINTENANCE',message:'Account updates are briefly paused. Please try again shortly.'}});
+    next();
+  });
   const authenticate = authMiddleware(pool, config);
   app.use("/api/v1", (req, res, next) => {
     // Account responses must never be cached by shared proxies.

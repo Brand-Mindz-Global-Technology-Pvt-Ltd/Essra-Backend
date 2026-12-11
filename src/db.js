@@ -53,7 +53,7 @@ export async function transaction(pool, operation) {
     } catch (error) {
       await connection.rollback();
       if (
-        ["ER_LOCK_DEADLOCK", "ER_LOCK_WAIT_TIMEOUT"].includes(error.code) &&
+        ["ER_LOCK_DEADLOCK", "ER_LOCK_WAIT_TIMEOUT", "ER_CHECKREAD"].includes(error.code) &&
         attempt < 2
       )
         continue;
