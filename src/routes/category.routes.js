@@ -83,3 +83,16 @@ export function categoryRouter(pool) {
   });
   return router;
 }
+
+// Public catalogue exposes only active category display data, never admin mutations.
+export function publicCategoryRouter(pool) {
+ const router=Router();
+ router.get('/',async(req,res)=>{
+  const {page,pageSize}=parse(z.object({page:z.coerce.number().int().min(1).max(100000).default(1),pageSize:z.coerce.number().int().min(1).max(100).default(100)}),req.query);
+  const source='FROM category c LEFT JOIN category p ON p.id=c.parent_id WHERE c.active=1 AND (c.parent_id IS NULL OR p.active=1)';
+  const [[count]]=await pool.execute(`SELECT COUNT(*) total ${source}`);
+  const [rows]=await pool.execute(`SELECT c.id,c.name,c.slug,c.image,c.sort_order ${source} ORDER BY c.sort_order,c.name,c.id LIMIT ${pageSize} OFFSET ${(page-1)*pageSize}`);
+  return ok(res,{items:rows.map(row=>({id:row.id,name:row.name,slug:row.slug,image:row.image,sortOrder:row.sort_order})),total:Number(count.total)});
+ });
+ return router;
+}
