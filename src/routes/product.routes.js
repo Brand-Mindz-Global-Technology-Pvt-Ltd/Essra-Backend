@@ -1,3 +1,4 @@
+import { publicReviewsRouter, reviewSummary } from './review.routes.js';
 import { Router } from 'express';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -34,6 +35,7 @@ const summaryColumns='p.id,p.slug,p.name,p.description,p.image,p.category_id,p.p
 const source='FROM products p LEFT JOIN category c ON c.id=p.category_id';
 export function productRouter(pool,{publicRead=false}={}){
  const router=Router();
+ if(publicRead)router.use('/:productId/reviews',publicReviewsRouter(pool));
  router.get('/',async(req,res)=>{
   const {page,pageSize,search,status}=parse(z.object({page:z.coerce.number().int().min(1).max(100000).default(1),pageSize:z.coerce.number().int().min(1).max(100).default(20),search:z.string().trim().max(100).default(''),status:z.enum(['','Active','Inactive']).default('')}),req.query);
   const clauses=publicRead?['p.active=1','(c.id IS NULL OR c.active=1)']:[],params=[];
@@ -60,6 +62,7 @@ export function productRouter(pool,{publicRead=false}={}){
    const [variants]=product.family?await pool.execute(`SELECT ${summaryColumns},c.name category_name,c.slug category_slug ${source} WHERE p.family=? AND p.active=1 AND (c.id IS NULL OR c.active=1) ORDER BY p.price,p.id`,[product.family]):[rows];
    product.variants=variants.map(row=>publicProduct(row));
   }
+  if(publicRead){const summary=await reviewSummary(pool,product.id);product.rating=summary.average;product.reviewCount=summary.total;}
   return ok(res,product);
  });
  if(publicRead)return router;

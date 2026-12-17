@@ -17,6 +17,7 @@ test('admin product CRUD and public reads share persisted records without publis
    const [name,slug,description,image,category_id,price,original_price,weight,tone,active,in_stock,best_seller,customer_favorite,new_arrival,sort_order,gallery,family,preparation_minutes,recipe_label,price_note,delivery_text,preparation_label,shipping_text,knowledge,id]=params;
    rows=[{id,name,slug,description,image,category_id,price,original_price,weight,tone,active,in_stock,best_seller,customer_favorite,new_arrival,sort_order,gallery,family,preparation_minutes,recipe_label,price_note,delivery_text,preparation_label,shipping_text,knowledge}];return [{affectedRows:1}];
   }
+  if(sql.includes('FROM product_reviews'))return [sql.includes('GROUP BY')?[]:[{count:0}]];
   if(sql.startsWith('DELETE')){rows=[];return [{affectedRows:1}];}
   if(sql.startsWith('SELECT id,name FROM category'))return [[]];
   if(sql.startsWith('SELECT id FROM products'))return [rows.filter(row=>row.id===params[0])];

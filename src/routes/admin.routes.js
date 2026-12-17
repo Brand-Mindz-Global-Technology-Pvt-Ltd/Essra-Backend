@@ -1,3 +1,4 @@
+import { adminReviewsRouter } from './review.routes.js';
 import { orderFinancialRouter } from './orderFinancial.routes.js';
 import { orderChannelDetails } from '../orderChannel.js';
 import { adminOrderDetails } from '../adminOrderDetails.js';
@@ -26,6 +27,7 @@ export function adminRouter(pool, config, authenticate) {
   });
   router.use("/orders", orderFinancialRouter(pool,config));
   router.use("/categories", categoryRouter(pool));
+  router.use('/products/:productId/reviews',adminReviewsRouter(pool));
   router.use('/products',productRouter(pool));
   router.get("/orders/:id", async (req, res) => {
     const id = parse(z.string().uuid(), req.params.id);

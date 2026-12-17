@@ -1,3 +1,4 @@
+import { customerReviewsRouter } from './review.routes.js';
 import { orderChannelDetails } from '../orderChannel.js';
 import { mobileChangeRouter } from './mobileChange.routes.js';
 import { lockCheckoutSession } from '../customerSession.js';
@@ -46,6 +47,7 @@ export function decodeAvatar(value) {
 export function accountRouter(pool, authenticate, config={}, sms) {
   const router = Router();
   router.use(authenticate);
+  router.use('/products/:productId/reviews',customerReviewsRouter(pool));
   router.use("/mobile", mobileChangeRouter(pool,config,sms));
   router.use("/orders", orderRouter(pool));
   router.get("/", async (req, res) => {
