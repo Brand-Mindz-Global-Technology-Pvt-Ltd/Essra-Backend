@@ -1,3 +1,5 @@
+import { customerCode, customerTypeForSource } from '../customerRegistration.js';
+import { customerPurchases, purchaseLimitations } from '../customerPurchases.js';
 import { customerReviewsRouter } from './review.routes.js';
 import { orderChannelDetails } from '../orderChannel.js';
 import { mobileChangeRouter } from './mobileChange.routes.js';
@@ -52,12 +54,16 @@ export function accountRouter(pool, authenticate, config={}, sms) {
   router.use("/orders", orderRouter(pool));
   router.get("/", async (req, res) => {
     const [[users], [addresses]] = await Promise.all([
-      pool.execute("SELECT id,name,username,email,phone,created_at,avatar_data,avatar_mime FROM users WHERE id=?", [req.user.id]),
+      pool.execute("SELECT id,customer_number,name,username,email,phone,registration_source,active,created_at,avatar_data,avatar_mime FROM users WHERE id=?", [req.user.id]),
       pool.execute("SELECT * FROM user_addresses WHERE user_id=? ORDER BY is_default DESC,created_at,id", [req.user.id]),
     ]);
     const user = users[0];
     if (!user) fail(404, "NOT_FOUND", "Account not found.");
-    return ok(res, { user: { id: user.id, name: user.name, username: user.username, email: user.email, phone: user.phone, createdAt: user.created_at, avatar: user.avatar_data && user.avatar_mime === "image/jpeg" ? `data:image/jpeg;base64,${user.avatar_data.toString("base64")}` : null }, addresses: addresses.map(publicAddress) });
+    return ok(res, { user: { id: user.id, customerCode:customerCode(user.customer_number),registrationSource:user.registration_source||null,customerType:customerTypeForSource(user.registration_source),status:user.active?'Active':'Inactive', name: user.name, username: user.username, email: user.email, phone: user.phone, createdAt: user.created_at, avatar: user.avatar_data && user.avatar_mime === "image/jpeg" ? `data:image/jpeg;base64,${user.avatar_data.toString("base64")}` : null }, addresses: addresses.map(publicAddress) });
+  });
+  router.get('/summary', async (req,res) => {
+    const summary=(await customerPurchases(pool,[req.user.id])).get(req.user.id);
+    return ok(res,{customerId:req.user.id,...summary,limitations:purchaseLimitations});
   });
   router.patch("/", async (req, res) => {
     const input = parse(z.object({ name: text(100), phone:z.string().max(30).optional() }).strict(), req.body);
@@ -140,9 +146,9 @@ export function accountRouter(pool, authenticate, config={}, sms) {
     const {page} = parse(z.object({page:z.coerce.number().int().min(1).max(100000).default(1)}).strict(),req.query);
     const pageSize = 10, offset = (page-1)*pageSize;
     const [[count]] = await pool.execute("SELECT COUNT(*) total FROM account_orders WHERE user_id=? AND LOWER(status)<>'test'",[req.user.id]);
-    const [rows] = await pool.query("SELECT id,order_channel,order_number,status,payment_status,currency,total,items,created_at FROM account_orders WHERE user_id=? AND LOWER(status)<>'test' ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?",[req.user.id,pageSize,offset]);
+    const [rows] = await pool.query("SELECT id,order_channel,order_number,status,payment_status,payment_method,tracking_number,shipped_at,delivered_at,currency,total,items,created_at FROM account_orders WHERE user_id=? AND LOWER(status)<>'test' ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?",[req.user.id,pageSize,offset]);
     const [lineItems] = rows.length ? await pool.query("SELECT id,order_id,product_name,quantity,unit_price,line_total FROM account_order_items WHERE order_id IN (?) ORDER BY id",[rows.map(row=>row.id)]) : [[]];
-    return ok(res,{items:rows.map(row=>({id:row.id,number:row.order_number,...orderChannelDetails(row.order_channel),status:row.status,paymentStatus:row.payment_status,currency:row.currency,total:row.total,items:lineItems.some(item=>item.order_id===row.id)?lineItems.filter(item=>item.order_id===row.id).map(item=>({id:item.id,name:item.product_name,quantity:item.quantity,unitPrice:item.unit_price,lineTotal:item.line_total})):typeof row.items==='string'?JSON.parse(row.items):row.items,createdAt:row.created_at})),total:Number(count.total),page,pageSize});
+    return ok(res,{items:rows.map(row=>({id:row.id,number:row.order_number,...orderChannelDetails(row.order_channel),status:row.status,paymentStatus:row.payment_status,paymentMethod:row.payment_method,trackingNumber:row.tracking_number,shippedAt:row.shipped_at,deliveredAt:row.delivered_at,invoiceNumber:`INV-${row.order_number}`,currency:row.currency,total:row.total,items:lineItems.some(item=>item.order_id===row.id)?lineItems.filter(item=>item.order_id===row.id).map(item=>({id:item.id,name:item.product_name,quantity:item.quantity,unitPrice:item.unit_price,lineTotal:item.line_total})):typeof row.items==='string'?JSON.parse(row.items):row.items,createdAt:row.created_at})),total:Number(count.total),page,pageSize});
   });
   router.get("/orders/:id", async (req,res) => {
     const id = parse(idSchema,req.params.id);

@@ -75,6 +75,18 @@ test('Section 1.3 profile and history use customer-owned persisted records and s
    const userToken='b'.repeat(64);await pool.execute('INSERT INTO sessions(token_hash,user_id,csrf_token,expires_at) VALUES(?,?,?,DATE_ADD(UTC_TIMESTAMP(),INTERVAL 1 HOUR))',[digest(userToken),webId,'customer-csrf']);
    const customerHeaders={Cookie:`essra_session=${userToken}`};
    const profile=await (await fetch(base+'/account',{headers:customerHeaders})).text();assert.doesNotMatch(profile,/PRIVATE WEBSITE NOTE|internal_notes|notesUpdated/);
+   const ownProfile=JSON.parse(profile).data;
+   assert.match(ownProfile.user.customerCode,/^essra-[0-9]{2,}$/);
+   assert.equal(ownProfile.user.registrationSource,'Website');
+   assert.equal(ownProfile.user.status,'Active');
+   const ownResponse=await fetch(base+'/account/summary?customerId='+buyerId,{headers:customerHeaders});
+   assert.equal(ownResponse.status,200);const ownSummary=(await ownResponse.json()).data;
+   assert.equal(ownSummary.customerId,webId);assert.equal(ownSummary.totalOrders,1);
+   const adminSummary=await get(`/admin/customers/${webId}/summary`);
+   assert.deepEqual(ownSummary.purchaseTotals,adminSummary.purchaseTotals);
+   assert.deepEqual(ownSummary.refundedAmounts,adminSummary.refundedAmounts);
+   assert.doesNotMatch(JSON.stringify(ownSummary),/PRIVATE WEBSITE NOTE|internal_notes|notesUpdated/);
+   assert.equal((await fetch(base+'/account/summary')).status,401);
    for(const suffix of ['/summary','/orders',`/orders/${orderIds[0]}`])assert.equal((await fetch(base+`/admin/customers/${buyerId}${suffix}`,{headers:customerHeaders})).status,401);
    assert.equal((await fetch(base+`/account/orders/${orderIds[0]}`,{headers:customerHeaders})).status,404);
   });
