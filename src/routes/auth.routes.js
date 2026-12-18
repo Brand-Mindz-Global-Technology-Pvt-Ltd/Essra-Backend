@@ -1,4 +1,4 @@
-import { verifiedGoogleIdentity, pendingAdminCustomer } from '../googleIdentity.js';
+import { verifiedGoogleIdentity, pendingAdminCustomer, googleOwnsEmail } from '../googleIdentity.js';
 import { createGoogleCustomerVerification } from '../googleCustomerVerification.js';
 import { normalizedOrFail } from '../customerValidation.js';
 import { customerRegistrationFor } from '../customerRegistration.js';
@@ -211,7 +211,10 @@ export function authRouter(pool, config, authenticate, mailer, { verifyGoogleTok
         const account = existing[0];
         if (!account.active)
           fail(401, "INVALID_CREDENTIALS", "Account access is unavailable.");
-        if (pendingAdminCustomer(account)) return { verificationCustomerId: account.id };
+        if (pendingAdminCustomer(account)) {
+          if (googleOwnsEmail(payload)) return { directLinkCustomerId: account.id };
+          return { verificationCustomerId: account.id };
+        }
         // Only Google-authoritative Gmail ownership can link an already verified
         // local account. A third-party email claim alone is not sufficient.
         if (!account.email_verified_at || account.google_sub || !payload.email.toLowerCase().endsWith('@gmail.com'))
@@ -256,6 +259,27 @@ export function authRouter(pool, config, authenticate, mailer, { verifyGoogleTok
       // Reread through the normal conflict policy; never merge on the error.
       if(error.code !== 'ER_DUP_ENTRY')throw error;
       user = await resolveUser();
+    }
+    if (user.directLinkCustomerId) {
+      const customerId = user.directLinkCustomerId;
+      try {
+        return await createSession(req, res, user, 200, async connection => {
+          const [rows] = await connection.execute('SELECT * FROM users WHERE id=? FOR UPDATE', [customerId]);
+          const account = rows[0];
+          if (!account?.active) fail(401, 'INVALID_CREDENTIALS', 'Account access is unavailable.');
+          if (account.email?.toLowerCase() !== payload.email ||
+              (account.google_sub && account.google_sub !== payload.sub) ||
+              (!account.google_sub && !pendingAdminCustomer(account)))
+            fail(409, 'GOOGLE_IDENTITY_CONFLICT', 'This Google identity conflicts with an existing customer. Please contact ESSRA.');
+          // Link and session commit together; a session failure rolls back the identity update.
+          await connection.execute('UPDATE users SET google_sub=?,email_verified_at=COALESCE(email_verified_at,UTC_TIMESTAMP()) WHERE id=?', [payload.sub, customerId]);
+          await connection.execute('DELETE FROM google_customer_verifications WHERE customer_id=?', [customerId]);
+          Object.assign(user, account, { google_sub: payload.sub });
+        });
+      } catch (error) {
+        if (error.code === 'ER_DUP_ENTRY') fail(409, 'GOOGLE_IDENTITY_CONFLICT', 'This Google identity is already linked. Please contact ESSRA.');
+        throw error;
+      }
     }
     if (user.verificationCustomerId)
       return ok(res,await googleVerification.start(payload,user.verificationCustomerId),202);

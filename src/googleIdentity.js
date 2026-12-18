@@ -57,3 +57,10 @@ export const pendingAdminCustomer = (user) =>
   !user.username &&
   !user.password_hash &&
   !user.google_sub;
+
+// Call only after verifiedGoogleIdentity validates signature and token claims.
+export const googleOwnsEmail = (identity) => identity?.email_verified === true && (
+  identity.email?.endsWith('@gmail.com') ||
+  (typeof identity.hd === 'string' && identity.hd.length > 0 &&
+   identity.hd.toLowerCase() === identity.email?.split('@')[1])
+);

@@ -11,14 +11,17 @@ Google login found that email but required an already email-verified account for
 automatic Gmail linking; it returned ACCOUNT_LINK_REQUIRED suggesting password
 login even though the offline customer had no password.
 
-Matching an administrator-entered email alone does not prove the Google user owns
-the intended offline customer record. Existing offline activation requires the
-recorded mobile plus emailed OTP. That policy is retained here without asking for
-a signup form, name, new username or password. Recorded mobile matching is an
-identity consistency check, not SMS ownership verification.
+A matching administrator-entered email is linked directly only after server-side
+Google token validation proves authoritative ownership: a verified Gmail identity,
+or a verified Workspace identity whose signed hosted-domain claim matches the
+email domain. No emailed code or recorded mobile is requested for these accounts.
+The customer must be active and have no pre-existing website credentials or
+conflicting Google subject. Linking, stale-challenge deletion and session creation
+commit atomically. Failed session creation rolls back the link.
 
-Google guidance also warns that email_verified alone is not authoritative for
-non-Gmail/non-Workspace addresses:
+For third-party email identities where Google is not authoritative, the existing
+emailed OTP and recorded-mobile consistency check remain. Matching the mobile is
+not proof of mobile ownership. See Google's identity guidance:
 https://developers.google.com/identity/gsi/web/guides/verify-google-id-token
 
 ## Workflow
@@ -31,7 +34,9 @@ https://developers.google.com/identity/gsi/web/guides/verify-google-id-token
    status/session rules. Conflicting subject/email account pairs are rejected; no
    profile/contact data is overwritten. Existing verified Gmail/password linking
    policy remains in place for already activated customers.
-3. A matching active Admin customer with no credentials gets HTTP 202 and a typed
+3. A matching active Admin customer with no credentials and authoritative Google
+   email ownership gets HTTP 200 and a session for the existing customer ID.
+   Other matching Admin customers get HTTP 202 and a typed
    google-link challenge. A code is sent to the recorded matching email. No session
    cookie or CSRF token is issued yet, and the recorded mobile is not disclosed.
 4. A small verification panel asks only for the code and recorded international
@@ -67,7 +72,8 @@ no fake credentials are created. Internal notes remain admin-only.
 
 | Scenario | Result |
 | --- | --- |
-| Admin customer with matching email | Code + recorded mobile, then existing ID signs in |
+| Admin customer with matching authoritative Gmail/Workspace identity | Direct sign-in with the existing ID; no emailed OTP/mobile prompt |
+| Admin customer with a third-party Google email | Code + recorded mobile, then existing ID signs in |
 | Admin customer without email | No phone-only guessing/linking; support must first verify and record the correct email. Unknown Google email follows normal website registration, never silently merges the offline record |
 | Already linked Google subject | Normal login to the same customer |
 | No matching customer | Existing Website Google registration, with concurrent duplicate protection |

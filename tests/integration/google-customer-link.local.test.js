@@ -168,7 +168,7 @@ test(
         email_verified: true,
         name: "Do not overwrite customer name",
       });
-      const create = async (email = `customer-${randomUUID()}@gmail.com`) => {
+      const create = async (email = `customer-${randomUUID()}@example.test`) => {
         const phone = "+9198765432" + number++;
         const result = await request(
           "/admin/customers",
@@ -211,6 +211,47 @@ test(
         );
         assert.equal(response.status, 200);
       };
+      await t.test('authoritative Google identity directly links admin customer atomically without sending OTP', async () => {
+        await freshApi();
+        const customer = await create(`direct-${randomUUID()}@gmail.com`);
+        const sentBefore = sent.length;
+        failSession = true;
+        const failed = await begin();
+        assert.equal(failed.status,503);
+        const [[unlinked]] = await pool.execute('SELECT google_sub FROM users WHERE id=?',[customer.id]);
+        assert.equal(unlinked.google_sub,null);
+        failSession = false;
+        const login = await begin();
+        assert.equal(login.status,200);
+        assert.equal(login.data.user.id,customer.id);
+        assert.equal(sent.length,sentBefore);
+        const [[saved]] = await pool.execute('SELECT google_sub,email_verified_at,registration_source,name,phone FROM users WHERE id=?',[customer.id]);
+        assert.equal(saved.google_sub,payload.sub);
+        assert.ok(saved.email_verified_at);
+        assert.equal(saved.registration_source,'Admin');
+        assert.equal(saved.name,'Recorded Customer');
+        assert.equal(saved.phone,customer.phone);
+        const repeat = await begin();
+        assert.equal(repeat.status,200);
+        assert.equal(repeat.data.user.id,customer.id);
+        await status(customer,false);
+        assert.equal((await begin()).status,401);
+      });
+      await t.test('Workspace and concurrent first Google links retain a single existing customer', async () => {
+        await freshApi();
+        const customer=await create(`workspace-${randomUUID()}@business.example`);
+        payload.hd='business.example';
+        const sentBefore=sent.length;
+        const logins=await Promise.all([begin(),begin()]);
+        assert.deepEqual(logins.map(login=>login.status),[200,200]);
+        assert.ok(logins.every(login=>login.data.user.id===customer.id));
+        assert.equal(sent.length,sentBefore);
+        const [[count]]=await pool.execute('SELECT COUNT(*) total FROM users WHERE email=?',[customer.email]);
+        assert.equal(Number(count.total),1);
+        const profile=await request('/admin/customers/'+customer.id,null,headers);
+        assert.equal(profile.data.customerType,'Offline');
+        assert.equal(profile.data.registrationSource,'Admin');
+      });
       await t.test(
         "first link preserves identity, contact data, addresses, orders, source/type and notes privacy; repeat uses Google subject",
         async () => {

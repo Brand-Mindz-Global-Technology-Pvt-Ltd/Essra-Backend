@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { verifiedGoogleIdentity } from "../src/googleIdentity.js";
+import { verifiedGoogleIdentity, googleOwnsEmail } from "../src/googleIdentity.js";
 
 test("Google identity validates trusted claims and normalizes email after verification", async () => {
   const config = { GOOGLE_CLIENT_ID: "test-client" },
@@ -55,4 +55,10 @@ test("Google identity validates trusted claims and normalizes email after verifi
     verifiedGoogleIdentity("token", {}, async () => payload),
     (error) => error.status === 503,
   );
+});
+
+test('direct linking accepts only authoritative verified Google emails', () => {
+ assert.equal(googleOwnsEmail({email:'user@gmail.com',email_verified:true}),true);
+ assert.equal(googleOwnsEmail({email:'user@business.example',email_verified:true,hd:'business.example'}),true);
+ for (const identity of [{email:'user@gmail.com',email_verified:false},{email:'user@example.test',email_verified:true},{email:'user@gmail.com.evil.test',email_verified:true},{email:'user@example.test',email_verified:true,hd:'other.test'}]) assert.equal(Boolean(googleOwnsEmail(identity)),false);
 });
