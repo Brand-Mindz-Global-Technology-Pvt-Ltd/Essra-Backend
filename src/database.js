@@ -34,7 +34,9 @@ export function createDatabase(config) {
           // Never log raw driver messages: they may contain SQL or credentials.
           const code = typeof error.code === "string" && /^[A-Z0-9_]+$/.test(error.code)
             ? error.code : "READINESS_CHECK_FAILED";
-          console.error(JSON.stringify({ event: "database_not_ready", stage, code }));
+          const migration = typeof error.migration === "string" && /^\d{3}_[a-z0-9_]+\.sql$/.test(error.migration)
+            ? error.migration : undefined;
+          console.error(JSON.stringify({ event: "database_not_ready", stage, code, ...(migration ? { migration } : {}) }));
           retryAfter = Date.now() + 5000;
           throw new ApiError(
             503,

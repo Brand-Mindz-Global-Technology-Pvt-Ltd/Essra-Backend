@@ -18,13 +18,28 @@ export async function ensureSchema(pool) {
   const [applied] = await pool.execute(
     "SELECT name,checksum FROM schema_migrations",
   );
-  if (applied.length !== files.length)
-    throw new Error(
-      "Database schema differs from this API version. Apply the matching migrations before startup.",
-    );
   for (const name of files) {
     const sql = await readFile(new URL(name, directory), "utf8");
-    if (!applied.some((row) => row.name === name && matchesMigrationChecksum(sql, row.checksum)))
-      throw new Error(`Missing or changed migration: ${name}`);
+    const row = applied.find((entry) => entry.name === name);
+    if (!row) {
+      const error = new Error(`Migration is not applied: ${name}`);
+      error.code = "MIGRATION_NOT_APPLIED";
+      error.migration = name;
+      throw error;
+    }
+    if (!matchesMigrationChecksum(sql, row.checksum)) {
+      const error = new Error(`Missing or changed migration: ${name}`);
+      error.code = "MIGRATION_CHECKSUM_MISMATCH";
+      error.migration = name;
+      throw error;
+    }
+  }
+  const known = new Set(files);
+  const unknown = applied.find((entry) => !known.has(entry.name));
+  if (unknown) {
+    const error = new Error(`Database has a migration unknown to this API release: ${unknown.name}`);
+    error.code = "UNKNOWN_APPLIED_MIGRATION";
+    error.migration = unknown.name;
+    throw error;
   }
 }

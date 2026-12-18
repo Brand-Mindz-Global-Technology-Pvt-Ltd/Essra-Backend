@@ -142,23 +142,34 @@ Unverified local accounts, third-party email claims and conflicting Google
 identities still require the existing password sign-in.
 Admins must still have an active record in the separate admin table.
 
-## Contact form delivery
+## Contact enquiries
 
-POST `/api/v1/contact` accepts name, email, phone, optional orderId, one of the
-offered subject values, message, and an optional PDF/JPEG/PNG/WebP attachment
-(up to 2 MB, base64 with filename and contentType). This route has a 3 MB JSON
-limit; other endpoints retain 100 KB. Invalid input and mismatched file signatures
-are rejected. Five requests per IP per 15 minutes are allowed.
+POST `/api/v1/contact` accepts name, email, phone, optional orderId, an active
+database-backed `departmentId`, message, and an optional PDF/JPEG/PNG/WebP
+attachment (up to 2 MB, base64 with filename and contentType). It stores the
+enquiry and attachment in the database before attempting an email notification.
+The admin inbox reads these records through authenticated admin endpoints. A mail
+delivery failure is recorded and does not discard the submitted enquiry. Five
+requests per IP per 15 minutes are allowed.
 
-Set `CONTACT_TO=essrafoods@gmail.com` in hPanel alongside the existing SMTP
-settings. This recipient was requested by the site owner. The ignored local
-backend .env has been configured. If CONTACT_TO is absent, SMTP_FROM is used.
-Customer email is Reply-To, never the delivery recipient. Attachments are sent
-in memory, not saved on the server or in a new database table.
+Migration `023_contact_enquiries.sql` is required for this backend release. Keep
+the running API, migration files and database schema on matching releases:
+`/health/ready` intentionally returns 503 if a migration is pending, has a
+different checksum, or is newer than the running API. For a single-instance
+Hostinger deployment, schedule a maintenance window and take a verified backup.
+Stop the API, deploy the matching backend files, then run `npm run db:status`.
+Before migration, it should list only 023 as pending; any checksum mismatch,
+unknown migration, or other pending file is a stop condition. Apply the pending
+SQL using `npm run db:migrate`, rerun `npm run db:status` and confirm a zero exit
+code, restart Node, then confirm `/health/ready` before reopening traffic. If the
+backend is already serving traffic while the database is advanced, the old
+backend will correctly fail closed until the matching release is deployed. Do
+not run migrations from application startup or bypass the ledger/checksum
+checks.
 
-The frontend shows success only after SMTP accepts the email. Restart Node and
-deploy the rebuilt frontend to enable the form in production. No test enquiry
-was sent to the real mailbox during implementation.
+Set `CONTACT_TO` with the existing SMTP settings if email notifications are
+desired. If CONTACT_TO is absent, SMTP_FROM is used. Customer email is Reply-To,
+never the delivery recipient. No enquiry emails were sent during local tests.
 
 ## Google session troubleshooting
 

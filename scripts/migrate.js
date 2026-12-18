@@ -32,6 +32,15 @@ export async function migrate(config, statusOnly = false) {
     const [applied] = await connection.query(
       "SELECT name,checksum FROM schema_migrations",
     );
+    const migrationNames = new Set(files);
+    const unknownMigration = applied.find((row) => !migrationNames.has(row.name));
+    if (unknownMigration) {
+      const error = new Error(
+        `Database contains migration ${unknownMigration.name}, which is newer than or unknown to this backend release. Deploy a matching backend version.`,
+      );
+      error.code = "UNKNOWN_APPLIED_MIGRATION";
+      throw error;
+    }
     const [attemptTables] = await connection.execute(
       "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='schema_migration_attempts'",
     );
@@ -47,6 +56,7 @@ export async function migrate(config, statusOnly = false) {
       error.code = "MIGRATION_RECOVERY_REQUIRED";
       throw error;
     }
+    const pending = [];
     for (const name of files) {
       const sql = await readFile(new URL(name, directory), "utf8"),
         checksum = migrationChecksum(sql),
@@ -59,6 +69,7 @@ export async function migrate(config, statusOnly = false) {
       }
       if (statusOnly) {
         console.log(`Pending: ${name}`);
+        pending.push(name);
         continue;
       }
       if (!attemptsReady) {
@@ -142,6 +153,11 @@ export async function migrate(config, statusOnly = false) {
         [name],
       );
       console.log(`Migrated: ${name}`);
+    }
+    if (statusOnly && pending.length) {
+      const error = new Error(`Pending migrations: ${pending.join(", ")}`);
+      error.code = "MIGRATIONS_PENDING";
+      throw error;
     }
   } finally {
     if (locked)

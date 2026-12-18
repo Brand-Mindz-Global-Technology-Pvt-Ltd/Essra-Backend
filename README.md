@@ -1,6 +1,6 @@
 # ESSRA account backend
 
-Node.js/Express and MySQL backend for customer and admin authentication, sessions, profiles, addresses, product/category management, the public catalogue, cash-on-delivery orders, order details and contact email delivery. All API handlers, database queries, server validation and private credentials belong in this backend. Online payment processing is not implemented.
+Node.js/Express and MySQL backend for customer and admin authentication, sessions, profiles, addresses, product/category management, the public catalogue, cash-on-delivery orders, order details and contact enquiry management. All API handlers, database queries, server validation and private credentials belong in this backend. Online payment processing is not implemented.
 
 ## API ownership
 
@@ -26,7 +26,7 @@ Switching from the old Vite proxy requires signing in again.
 | Admin offers and checkout coupons | `src/routes/coupon.routes.js`, `src/coupons.js` |
 | Admin products and public catalogue | `src/routes/product.routes.js` |
 | Cash-on-delivery order creation | `src/routes/order.routes.js` |
-| Contact email | `src/routes/contact.routes.js` |
+| Contact enquiries | `src/routes/contact.routes.js`, `src/routes/enquiry.routes.js` |
 
 The separate frontend contains browser HTTP clients that call these endpoints; they do not implement or host APIs. Keep them with the browser application so the two repositories can be built and deployed independently. Never import backend source, database drivers, email transports or private credentials into the browser build.
 
@@ -63,7 +63,7 @@ Default address: http://127.0.0.1:4000. `/health/live` checks the process; `/hea
 
 SMTP uses certificate-verified TLS. Port 465 uses implicit TLS; other configured ports must support STARTTLS. The sender must be authorized by the mailbox provider. The transport uses the operating system DNS resolver and verifies the original SMTP hostname, without pinned IP addresses or insecure TLS settings.
 
-The migration runner maintains schema_migrations for version/checksum tracking. No sample-data SQL files, product tables, database reset or destructive down command are provided. Existing migration history must not be rewritten.
+The migration runner maintains schema_migrations for version/checksum tracking. No sample-data SQL files, product tables, database reset or destructive down command are provided. Existing migration history must not be rewritten. Migration status exits non-zero when any migration is pending or the database contains a migration unknown to this backend version; do not treat printed `Pending:` lines as a successful release check.
 
 ```powershell
 npm run db:status

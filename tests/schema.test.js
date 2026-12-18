@@ -24,3 +24,21 @@ test("schema readiness accepts legacy checksums and rejects modified migrations"
   rows[0].checksum = digest("different SQL");
   await assert.rejects(ensureSchema(pool), /Missing or changed migration/);
 });
+
+test("schema readiness identifies pending and unknown migrations precisely", async () => {
+  const directory = new URL("../migrations/", import.meta.url);
+  const rows = await Promise.all((await readdir(directory)).filter(name => name.endsWith(".sql")).map(async name => {
+    const sql = await readFile(new URL(name, directory), "utf8");
+    return { name, checksum: migrationChecksum(sql) };
+  }));
+  const pool = { execute: async () => [rows] };
+  const lastMigration = rows.at(-1);
+  rows.pop();
+  await assert.rejects(ensureSchema(pool), (error) =>
+    error.code === "MIGRATION_NOT_APPLIED" && error.migration === lastMigration.name,
+  );
+  rows.push(lastMigration, { name: "999_future_migration.sql", checksum: "0".repeat(64) });
+  await assert.rejects(ensureSchema(pool), (error) =>
+    error.code === "UNKNOWN_APPLIED_MIGRATION" && error.migration === "999_future_migration.sql",
+  );
+});
