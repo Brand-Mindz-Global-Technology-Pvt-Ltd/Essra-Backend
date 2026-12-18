@@ -4,7 +4,7 @@ import { customerEditingRouter } from './customerEditing.routes.js';
 import { Router } from "express";
 import { z } from "zod";
 import { parse, ok } from "../http.js";
-import { customerTypeForSource } from "../customerRegistration.js";
+import { customerTypeForSource, customerCode } from "../customerRegistration.js";
 
 const filters = z.object({
   search: z.string().trim().max(100).default(""),
@@ -34,6 +34,11 @@ export function customerWhere(query) {
       (column) => `LOCATE(?,${column})>0`,
     );
     values.push(...Array(4).fill(query.search));
+    const reference = /^essra-0*([1-9][0-9]*)$/i.exec(query.search);
+    if (reference) {
+      terms.push('u.customer_number=?');
+      values.push(reference[1]);
+    }
     if (
       /^[+\d ().-]+$/.test(query.search) &&
       query.search.replace(/\D/g, "").length >= 3
@@ -72,7 +77,7 @@ export function customerWhere(query) {
 
 async function customers(db, where, limit, offset) {
   const [rows] = await db.execute(
-    `SELECT u.id,u.name,u.email,u.phone,u.active,u.created_at,u.registration_source FROM users u${where.sql} ORDER BY u.created_at DESC,u.id LIMIT ${limit} OFFSET ${offset}`,
+    `SELECT u.id,CAST(u.customer_number AS CHAR) customer_number,u.name,u.email,u.phone,u.active,u.created_at,u.registration_source FROM users u${where.sql} ORDER BY u.created_at DESC,u.id LIMIT ${limit} OFFSET ${offset}`,
     where.values,
   );
   if (!rows.length) return [];
@@ -81,6 +86,7 @@ async function customers(db, where, limit, offset) {
     const summary=summaries.get(row.id);
     return {
       id: row.id,
+      customerCode: customerCode(row.customer_number),
       name: row.name,
       phone: row.phone,
       email: row.email,
@@ -94,7 +100,7 @@ async function customers(db, where, limit, offset) {
 }
 
 const columns = [
-  ["id", "Customer ID"],
+  ["customerCode", "Customer ID"],
   ["name", "Customer Name"],
   ["phone", "Mobile Number"],
   ["email", "Email Address"],

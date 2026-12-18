@@ -64,3 +64,12 @@ test("address postal syntax is country-specific and countries without postal cod
     "",
   );
 });
+
+test('permanent customer references keep all digits and a two-digit minimum', async () => {
+ const {customerCode}=await import('../src/customerRegistration.js');
+ assert.equal(customerCode(1),'essra-01');
+ assert.equal(customerCode(99),'essra-99');
+ assert.equal(customerCode(100),'essra-100');
+ assert.equal(customerCode('9007199254740993'),'essra-9007199254740993');
+ assert.equal(customerCode(null),null);
+});

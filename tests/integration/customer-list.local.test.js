@@ -106,6 +106,10 @@ test(
         localBrowserOrigins: [],
       };
       await migrate(config);
+      const [[legacyReference]] = await pool.execute('SELECT id,customer_number FROM users WHERE id=?',[legacyId]);
+      assert.ok(Number(legacyReference.customer_number)>0);
+      assert.equal(legacyReference.id,legacyId);
+
       await ensureSchema(pool);
       const [[legacy]] = await pool.execute(
         "SELECT registration_source FROM users WHERE id=?",
@@ -211,6 +215,31 @@ test(
       await new Promise((resolve) => server.once("listening", resolve));
       const base = `http://127.0.0.1:${server.address().port}`,
         headers = { Cookie: `essra_admin_session=${token}` };
+      await t.test('stable references backfill existing customers, survive edits and support search/export', async () => {
+        const get=async query=>(await (await fetch(base+'/admin/customers?'+query,{headers})).json()).data;
+        const parallel = [randomUUID(),randomUUID()];
+        await Promise.all(parallel.map(id=>pool.execute('INSERT INTO users(id,name,username,email) VALUES(?,?,?,?)',[id,'Concurrent','ref-'+id,id+'@example.invalid'])));
+        const [allocated] = await pool.execute('SELECT customer_number FROM users WHERE id IN (?,?)',parallel);
+        assert.equal(new Set(allocated.map(row=>String(row.customer_number))).size,2);
+        await pool.execute('DELETE FROM users WHERE id IN (?,?)',parallel);
+        const listed=await get('');
+        assert.ok(listed.items.every(row=>/^essra-[0-9]{2,}$/.test(row.customerCode)));
+        assert.equal(new Set(listed.items.map(row=>row.customerCode)).size,listed.items.length);
+        const customer=listed.items[0];
+        const found=await get('search='+encodeURIComponent(customer.customerCode));
+        assert.deepEqual(found.items.map(row=>row.id),[customer.id]);
+        const response=await fetch(base+'/admin/customers/'+customer.id,{headers});
+        const profile=(await response.json()).data;
+        assert.equal(profile.id,customer.id);
+        assert.equal(profile.customerCode,customer.customerCode);
+        await pool.execute('UPDATE users SET name=? WHERE id=?',['Renamed Customer',customer.id]);
+        const renamed=await get('search='+encodeURIComponent(customer.customerCode));
+        assert.equal(renamed.items[0].customerCode,customer.customerCode);
+        await pool.execute('UPDATE users SET name=? WHERE id=?',[customer.name,customer.id]);
+        const csv=await (await fetch(base+'/admin/customers/export',{headers})).text();
+        assert.ok(csv.includes(customer.customerCode));
+        assert.ok(!csv.includes(customer.id));
+      });
       await t.test(
         "authorization, filters, paging and currency-isolated purchases",
         async () => {

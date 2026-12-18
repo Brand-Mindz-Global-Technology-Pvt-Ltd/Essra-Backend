@@ -10,6 +10,7 @@ import {
 } from "../customerValidation.js";
 import {
   customerRegistrationFor,
+  customerCode,
   customerTypeForSource,
 } from "../customerRegistration.js";
 
@@ -32,6 +33,7 @@ const addressDto = (row) => ({
 });
 const basicDto = (row) => ({
   id: row.id,
+  customerCode: customerCode(row.customer_number),
   name: row.name,
   phone: row.phone,
   email: row.email,
@@ -148,7 +150,7 @@ export function customerEditingRouter(pool) {
     );
     const number = normalizedOrFail(query.phone, query.country).number;
     const [rows] = await pool.execute(
-      "SELECT id,name,phone,email,active,registration_source FROM users WHERE phone_e164=? AND id<>?",
+      "SELECT id,customer_number,name,phone,email,active,registration_source FROM users WHERE phone_e164=? AND id<>?",
       [number, query.excludeId || ""],
     );
     return ok(res, {

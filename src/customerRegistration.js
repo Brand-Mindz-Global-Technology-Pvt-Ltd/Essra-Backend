@@ -15,3 +15,8 @@ export function customerTypeForSource(source) {
       ? "Offline"
       : null;
 }
+
+export function customerCode(number) {
+  const value = String(number ?? '');
+  return /^[1-9][0-9]*$/.test(value) ? `essra-${value.padStart(2, '0')}` : null;
+}
