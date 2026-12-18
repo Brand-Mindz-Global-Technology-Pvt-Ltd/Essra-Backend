@@ -108,7 +108,7 @@ export function createApp({ pool, config, logRequests = true, mailer = createSig
   app.use("/api/v1/auth", authRouter(pool, config, authenticate, mailer));
   app.use('/api/v1/catalog/products',productRouter(pool,{publicRead:true}));
   app.use('/api/v1/catalog/categories',publicCategoryRouter(pool));
-  app.use('/api/v1/contact', contactRouter(mailer));
+  app.use('/api/v1/contact', contactRouter(pool, mailer));
   app.use("/api/v1/account", accountRouter(pool, authenticate, config, sms));
   const authenticateAdmin = adminMiddleware(pool, config);
   app.use("/api/v1/admin/auth", adminAuthRouter(pool, config, authenticateAdmin, { mailer }));

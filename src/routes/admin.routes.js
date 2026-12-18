@@ -9,6 +9,7 @@ import { parse, ok } from "../http.js";
 import { categoryRouter } from "./category.routes.js";
 import { customerRouter } from './customer.routes.js';
 import { productRouter } from './product.routes.js';
+import { enquiryRouter } from './enquiry.routes.js';
 
 const paging = z.object({
   page: z.coerce.number().int().min(1).max(100000).default(1),
@@ -21,6 +22,7 @@ export function adminRouter(pool, config, authenticate) {
   const router = Router();
   router.use(authenticate);
   router.use('/offers',couponRouter(pool));
+  router.use('/enquiries', enquiryRouter(pool));
   router.get('/product-issues',async(req,res)=>{
     const {page,pageSize}=parse(paging,req.query);
     const [[count]]=await pool.execute('SELECT COUNT(*) total FROM customer_product_issues');
