@@ -8,6 +8,16 @@ export function createDatabase(config) {
   let initialization;
   let ready = false;
   let retryAfter = 0;
+  let lastReadinessFailure;
+  function unavailable() {
+    const error = new ApiError(
+      503,
+      "DATABASE_NOT_READY",
+      "Account service is temporarily unavailable. Please try again later.",
+    );
+    if (lastReadinessFailure) error.readiness = lastReadinessFailure;
+    return error;
+  }
   async function ensureReady() {
     if (!pool)
       throw new ApiError(
@@ -16,12 +26,7 @@ export function createDatabase(config) {
         "Account service is not ready. Please try again later.",
       );
     if (ready) return;
-    if (Date.now() < retryAfter)
-      throw new ApiError(
-        503,
-        "DATABASE_NOT_READY",
-        "Account service is temporarily unavailable. Please try again later.",
-      );
+    if (Date.now() < retryAfter) throw unavailable();
     if (!initialization) {
       initialization = (async () => {
         let stage = "connection";
@@ -30,19 +35,17 @@ export function createDatabase(config) {
           stage = "schema";
           await ensureSchema(pool);
           ready = true;
+          lastReadinessFailure = undefined;
         } catch (error) {
-          // Never log raw driver messages: they may contain SQL or credentials.
           const code = typeof error.code === "string" && /^[A-Z0-9_]+$/.test(error.code)
             ? error.code : "READINESS_CHECK_FAILED";
           const migration = typeof error.migration === "string" && /^\d{3}_[a-z0-9_]+\.sql$/.test(error.migration)
             ? error.migration : undefined;
-          console.error(JSON.stringify({ event: "database_not_ready", stage, code, ...(migration ? { migration } : {}) }));
+          // Keep only allowlisted diagnostic metadata. The request layer adds
+          // its request ID; never retain raw driver messages or SQL.
+          lastReadinessFailure = { stage, code, ...(migration ? { migration } : {}) };
           retryAfter = Date.now() + 5000;
-          throw new ApiError(
-            503,
-            "DATABASE_NOT_READY",
-            "Account service is temporarily unavailable. Please try again later.",
-          );
+          throw unavailable();
         } finally {
           initialization = null;
         }

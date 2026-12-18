@@ -3,6 +3,35 @@ import assert from "node:assert/strict";
 import { createApp } from "../src/app.js";
 import { loadConfig } from "../src/config.js";
 import { digest } from "../src/security.js";
+import { ApiError, errorHandler } from "../src/http.js";
+
+test("database readiness diagnostics correlate by request ID without leaking to API clients", () => {
+  const originalError = console.error;
+  let logged, response;
+  console.error = (value) => { logged = JSON.parse(value); };
+  try {
+    const error = new ApiError(503, "DATABASE_NOT_READY", "Account service is temporarily unavailable.");
+    error.readiness = {
+      stage: "schema",
+      code: "MIGRATION_NOT_APPLIED",
+      migration: "023_contact_enquiries.sql",
+    };
+    const res = {
+      headersSent: false,
+      status(value) { this.statusCode = value; return this; },
+      json(value) { response = value; return this; },
+    };
+    errorHandler(error, { id: "request-test-123" }, res, () => {});
+  } finally {
+    console.error = originalError;
+  }
+  assert.equal(logged.event, "database_not_ready");
+  assert.equal(logged.requestId, "request-test-123");
+  assert.equal(logged.code, "MIGRATION_NOT_APPLIED");
+  assert.equal(logged.migration, "023_contact_enquiries.sql");
+  assert.equal(response.error.code, "DATABASE_NOT_READY");
+  assert.equal(JSON.stringify(response).includes("023_contact_enquiries.sql"), false);
+});
 
 test("HTTP boundaries reject bad origins, input, unauthenticated account access and CSRF", async (t) => {
   const config = loadConfig({

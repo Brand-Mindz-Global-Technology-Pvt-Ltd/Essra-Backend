@@ -65,6 +65,24 @@ export function errorHandler(error, req, res, next) {
     code = "INTERNAL_ERROR";
     message = "An unexpected error occurred.";
   }
+  if (error.code === "DATABASE_NOT_READY") {
+    const diagnostic = error.readiness && typeof error.readiness === "object"
+      ? error.readiness : {};
+    const stage = ["connection", "schema"].includes(diagnostic.stage)
+      ? diagnostic.stage : "unknown";
+    const readinessCode = typeof diagnostic.code === "string" && /^[A-Z0-9_]+$/.test(diagnostic.code)
+      ? diagnostic.code : "READINESS_CHECK_FAILED";
+    const migration = typeof diagnostic.migration === "string" && /^\d{3}_[a-z0-9_]+\.sql$/.test(diagnostic.migration)
+      ? diagnostic.migration : undefined;
+    console.error(JSON.stringify({
+      level: "error",
+      event: "database_not_ready",
+      requestId: req.id,
+      stage,
+      code: readinessCode,
+      ...(migration ? { migration } : {}),
+    }));
+  }
   res.status(status).json({
     error: {
       code,
