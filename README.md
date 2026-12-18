@@ -23,6 +23,7 @@ Switching from the old Vite proxy requires signing in again.
 | Admin authentication | `src/routes/adminAuth.routes.js` |
 | Admin dashboard, customers and order details | `src/routes/admin.routes.js` |
 | Admin categories | `src/routes/category.routes.js` |
+| Admin offers and checkout coupons | `src/routes/coupon.routes.js`, `src/coupons.js` |
 | Admin products and public catalogue | `src/routes/product.routes.js` |
 | Cash-on-delivery order creation | `src/routes/order.routes.js` |
 | Contact email | `src/routes/contact.routes.js` |

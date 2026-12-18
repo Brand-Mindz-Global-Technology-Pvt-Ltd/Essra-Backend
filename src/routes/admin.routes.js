@@ -1,3 +1,4 @@
+import { couponRouter } from './coupon.routes.js';
 import { adminReviewsRouter } from './review.routes.js';
 import { orderFinancialRouter } from './orderFinancial.routes.js';
 import { orderChannelDetails } from '../orderChannel.js';
@@ -19,6 +20,7 @@ const paging = z.object({
 export function adminRouter(pool, config, authenticate) {
   const router = Router();
   router.use(authenticate);
+  router.use('/offers',couponRouter(pool));
   router.get('/product-issues',async(req,res)=>{
     const {page,pageSize}=parse(paging,req.query);
     const [[count]]=await pool.execute('SELECT COUNT(*) total FROM customer_product_issues');
