@@ -1,0 +1,22 @@
+CREATE TABLE blog_posts (
+ id CHAR(36) CHARACTER SET ascii PRIMARY KEY,
+ slug VARCHAR(160) NOT NULL UNIQUE,
+ title VARCHAR(220) NOT NULL,
+ heading VARCHAR(180) NOT NULL,
+ highlight VARCHAR(120) NOT NULL DEFAULT '',
+ description VARCHAR(500) NOT NULL,
+ image TEXT NOT NULL,
+ hero_alt VARCHAR(250) NOT NULL,
+ author VARCHAR(120) NOT NULL,
+ author_description VARCHAR(500) NOT NULL DEFAULT '',
+ reading_minutes SMALLINT UNSIGNED NOT NULL DEFAULT 1,
+ published_at DATETIME NULL,
+ status ENUM('Draft','Published','Archived') NOT NULL DEFAULT 'Draft',
+ related_story BOOLEAN NOT NULL DEFAULT FALSE,
+ content JSON NOT NULL,
+ revision INT UNSIGNED NOT NULL DEFAULT 1,
+ created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+ INDEX blog_public(status,published_at,id),
+ INDEX blog_related(status,related_story,published_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

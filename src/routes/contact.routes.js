@@ -44,7 +44,28 @@ export function contactRouter(pool, mailer) {
     const [departments] = await pool.execute("SELECT id,name FROM enquiry_departments WHERE active=TRUE ORDER BY sort_order,name,id");
     return ok(res, { departments });
   });
-  router.post("/", rateLimit({ windowMs: 15 * 60 * 1000, limit: 5, standardHeaders: "draft-8", legacyHeaders: false }), async (req, res) => {
+  router.post("/", rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 5,
+    standardHeaders: "draft-8",
+    legacyHeaders: false,
+    handler: (req, res) => {
+      const resetAt = req.rateLimit?.resetTime;
+      const retryAfter = resetAt instanceof Date
+        ? Math.max(1, Math.ceil((resetAt.getTime() - Date.now()) / 1000))
+        : 15 * 60;
+      return res
+        .set("Retry-After", String(retryAfter))
+        .status(429)
+        .json({
+          error: {
+            code: "CONTACT_RATE_LIMITED",
+            message: "We've received several enquiries from this connection. Please wait before sending another.",
+            requestId: req.id,
+          },
+        });
+    },
+  }), async (req, res) => {
     const input = parse(contactSchema, req.body);
     const attachment = prepareContactAttachment(input.attachment);
     // Quietly accept bot submissions without saving or notifying anyone.

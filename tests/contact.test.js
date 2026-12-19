@@ -103,4 +103,9 @@ test("contact enquiries persist before notification and expose configured form d
   assert.equal(stored.length, 3);
   assert.equal((await send({ ...message, website: "bot" })).status, 202);
   assert.equal(stored.length, 3);
+  const limited = await send({ ...message, email: "fourth@example.com" });
+  assert.equal(limited.status, 429);
+  assert.ok(Number(limited.headers.get("retry-after")) > 0);
+  assert.equal((await limited.json()).error.code, "CONTACT_RATE_LIMITED");
+  assert.equal(stored.length, 3);
 });

@@ -13,6 +13,7 @@ import { adminMiddleware, adminAuthRouter } from "./routes/adminAuth.routes.js";
 import { createSignupMailer } from "./mail.js";
 import { contactRouter } from "./routes/contact.routes.js";
 import { productRouter } from './routes/product.routes.js';
+import { publicBlogRouter } from './routes/blog.routes.js';
 
 export function createApp({ pool, config, logRequests = true, mailer = createSignupMailer(config), sms }) {
   const app = express();
@@ -50,7 +51,7 @@ export function createApp({ pool, config, logRequests = true, mailer = createSig
       credentials: true,
       methods: ["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
       allowedHeaders: ["Content-Type", "X-CSRF-Token"],
-      exposedHeaders: ["X-Request-Id"],
+      exposedHeaders: ["X-Request-Id", "Retry-After"],
     }),
   );
   app.use('/api/v1/contact', express.json({ limit: '3mb' }));
@@ -108,6 +109,7 @@ export function createApp({ pool, config, logRequests = true, mailer = createSig
   app.use("/api/v1/auth", authRouter(pool, config, authenticate, mailer));
   app.use('/api/v1/catalog/products',productRouter(pool,{publicRead:true}));
   app.use('/api/v1/catalog/categories',publicCategoryRouter(pool));
+  app.use('/api/v1/blogs', publicBlogRouter(pool));
   app.use('/api/v1/contact', contactRouter(pool, mailer));
   app.use("/api/v1/account", accountRouter(pool, authenticate, config, sms));
   const authenticateAdmin = adminMiddleware(pool, config);
