@@ -31,8 +31,9 @@ async function ownedOrder(db, orderId, userId, lock = false) {
   return rows[0];
 }
 
-async function createAttempt(pool, config, provider, orderId, userId, email) {
-  if (!cashfreeEnabled(config, { email })) fail(503, 'ONLINE_PAYMENT_UNAVAILABLE', 'Online payment is currently unavailable for this account. Please try again later.');
+async function createAttempt(pool, config, provider, orderId, user) {
+  const userId = user?.id;
+  if (!cashfreeEnabled(config, user)) fail(503, 'ONLINE_PAYMENT_UNAVAILABLE', 'Online payment is currently unavailable for this account. Please try again later.');
   const selected = await transaction(pool, async (db) => {
     const order = await ownedOrder(db, orderId, userId, true);
     if (order.currency !== 'INR') fail(422, 'UNSUPPORTED_CURRENCY', 'Cashfree checkout is currently available for INR orders only.');
@@ -162,7 +163,7 @@ export function customerPaymentRouter(pool, config, provider = createCashfreePro
   });
   router.post('/cashfree/create-order', limiter, async (req, res) => {
     const { orderId } = parse(z.object({ orderId: uuid }).strict(), req.body);
-    return ok(res, await createAttempt(pool, config, provider, orderId, req.user.id, req.user.email), 201);
+    return ok(res, await createAttempt(pool, config, provider, orderId, req.user), 201);
   });
   router.post('/cashfree/verify', limiter, async (req, res) => {
     const { orderId } = parse(z.object({ orderId: uuid }).strict(), req.body);
@@ -184,7 +185,7 @@ export function customerPaymentRouter(pool, config, provider = createCashfreePro
       return null;
     });
     if (result?.status === 'paid' || result?.status === 'paid_test' || result?.status === 'paid_review') return ok(res, result);
-    return ok(res, await createAttempt(pool, config, provider, orderId, req.user.id, req.user.email));
+    return ok(res, await createAttempt(pool, config, provider, orderId, req.user));
   });
   return router;
 }
