@@ -4,7 +4,7 @@
 
 Customer Cashfree checkout uses the regular signed-in checkout, `account_orders`, `account_order_items`, `cashfree_payment_attempts`, `cashfree_payment_transactions`, and `cashfree_webhook_events` in both Cashfree environments. The backend calculates the order total and creates one order before requesting a Cashfree session. Retries attach another attempt to that order.
 
-Sandbox access is limited to the exact customer emails listed in `CASHFREE_SANDBOX_TESTER_EMAILS`. Production mode uses the same code and permits all signed-in customers when `CASHFREE_ENABLED=true`. The browser receives only a Cashfree session ID and the selected mode. Client ID, API secret and webhook secret remain server-only.
+Sandbox checkout is available to any authenticated customer when the backend is configured with sandbox credentials and `CASHFREE_ENABLED=true`. Every sandbox order remains marked test-only and is excluded from fulfillment and real financial totals. Production mode uses the same code and permits all signed-in customers when `CASHFREE_ENABLED=true`. The browser receives only a Cashfree session ID and the selected mode. Client ID, API secret and webhook secret remain server-only.
 
 Sandbox payment attempts and customer orders persist `payment_environment='sandbox'`. A verified sandbox success sets the order payment status to `test_paid` and leaves the order unconfirmed. It does not redeem coupons, create an invoice, enter revenue/customer spend totals, or mark the order for shipment. Admin and customer order views show a Test Payment indicator. Test payment transaction rows remain in the shared payment ledger for audit and are excluded from real financial totals.
 
@@ -18,7 +18,6 @@ Set these in Hostinger's protected backend environment only. Keep `.env.example`
 | --- | --- | --- |
 | `CASHFREE_ENABLED` | `true` for approved tester checkout; otherwise `false` | `true` only after live-payment approval |
 | `CASHFREE_ENV` | `sandbox` | `production` |
-| `CASHFREE_SANDBOX_TESTER_EMAILS` | Comma-separated exact approved customer emails | May be empty; ignored in production mode |
 | `CASHFREE_CLIENT_ID` | Cashfree sandbox App ID | Cashfree production App ID |
 | `CASHFREE_CLIENT_SECRET` | Sandbox secret | Production secret |
 | `CASHFREE_WEBHOOK_SECRET` | Secret generated for the sandbox webhook endpoint | Secret generated for the production webhook endpoint |

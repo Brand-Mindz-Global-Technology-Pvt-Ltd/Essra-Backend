@@ -31,7 +31,6 @@ const envSchema = z.object({
   OTP_SECRET: z.union([z.literal(""),z.string().min(32)]).default(""),
   CASHFREE_ENABLED: z.enum(["true", "false"]).default("false"),
   CASHFREE_ENV: z.enum(["sandbox", "production"]).default("sandbox"),
-  CASHFREE_SANDBOX_TESTER_EMAILS: z.string().default(""),
   CASHFREE_CLIENT_ID: z.string().default(""),
   CASHFREE_CLIENT_SECRET: z.string().default(""),
   CASHFREE_WEBHOOK_SECRET: z.string().default(""),
@@ -97,13 +96,9 @@ export function loadConfig(
     config.CASHFREE_CLIENT_ID && config.CASHFREE_CLIENT_SECRET &&
     config.CASHFREE_RETURN_URL && config.CASHFREE_NOTIFY_URL,
   );
-  config.cashfreeSandboxTesterEmails = config.CASHFREE_SANDBOX_TESTER_EMAILS.split(",").map((value) => value.trim().toLowerCase()).filter(Boolean);
-  if (config.cashfreeSandboxTesterEmails.some((email) => !z.string().email().safeParse(email).success))
-    throw new Error("Invalid configuration: CASHFREE_SANDBOX_TESTER_EMAILS");
   config.cashfreeCustomerPaymentsAvailable = Boolean(
     config.CASHFREE_ENABLED === "true" &&
-    config.cashfreeConfigured &&
-    (config.CASHFREE_ENV === "production" || config.cashfreeSandboxTesterEmails.length > 0),
+    config.cashfreeConfigured,
   );
   for (const key of ["CASHFREE_RETURN_URL", "CASHFREE_NOTIFY_URL"]) {
     const value = config[key];
@@ -118,16 +113,14 @@ export function loadConfig(
 }
 
 export function cashfreeCustomerPaymentsAvailableFor(config, user) {
-  if (!config.cashfreeCustomerPaymentsAvailable) return false;
-  return config.CASHFREE_ENV === 'production' ||
-    (config.cashfreeSandboxTesterEmails || []).includes(String(user?.email || '').trim().toLowerCase());
+  // Sandbox testing is available to every authenticated customer. Sandbox
+  // orders remain marked test-only and are excluded from fulfillment/revenue.
+  return Boolean(config.cashfreeCustomerPaymentsAvailable && user?.id);
 }
 
 export function cashfreeCustomerPaymentUnavailableReason(config, user) {
   if (cashfreeCustomerPaymentsAvailableFor(config, user)) return null;
   if (config.CASHFREE_ENABLED !== 'true') return 'payments_disabled';
   if (!config.cashfreeConfigured) return 'configuration_incomplete';
-  if (config.CASHFREE_ENV === 'sandbox' && !config.cashfreeSandboxTesterEmails?.length) return 'tester_allowlist_empty';
-  if (config.CASHFREE_ENV === 'sandbox') return 'tester_not_allowed';
   return 'payments_unavailable';
 }

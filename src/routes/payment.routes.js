@@ -156,8 +156,6 @@ export function customerPaymentRouter(pool, config, provider = createCashfreePro
     const messages = {
       payments_disabled: 'Online payment is currently disabled. No order can be placed until online checkout is available.',
       configuration_incomplete: 'Online payment setup is incomplete. No order can be placed until setup is complete.',
-      tester_allowlist_empty: 'Cashfree test checkout is not enabled for customer accounts yet.',
-      tester_not_allowed: 'Cashfree test checkout is limited to approved tester accounts.',
       payments_unavailable: 'Online payment is temporarily unavailable. Please try again later.',
     };
     return ok(res, { cashfreeEnabled: enabled, environment: enabled ? config.CASHFREE_ENV : null, currency: 'INR', availabilityReason, message: messages[availabilityReason] || null });
