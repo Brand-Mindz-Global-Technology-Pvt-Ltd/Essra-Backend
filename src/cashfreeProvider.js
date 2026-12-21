@@ -52,8 +52,9 @@ export function createCashfreeProvider(config, fetchImpl = (...args) => fetch(..
     createRefund: (providerOrderId, body, idempotencyKey) => request('POST', `/orders/${encodeURIComponent(providerOrderId)}/refunds`, { body, idempotencyKey }),
     getRefund: (providerOrderId, refundId) => request('GET', `/orders/${encodeURIComponent(providerOrderId)}/refunds/${encodeURIComponent(refundId)}`),
     verifyWebhook(signature, timestamp, rawBody) {
-      if (!config.CASHFREE_CLIENT_SECRET || typeof signature !== 'string' || typeof timestamp !== 'string' || !Buffer.isBuffer(rawBody)) return false;
-      const expected = createHmac('sha256', config.CASHFREE_CLIENT_SECRET).update(timestamp).update(rawBody).digest();
+      const webhookSecret = config.CASHFREE_WEBHOOK_SECRET || config.CASHFREE_CLIENT_SECRET;
+      if (!webhookSecret || typeof signature !== 'string' || typeof timestamp !== 'string' || !Buffer.isBuffer(rawBody)) return false;
+      const expected = createHmac('sha256', webhookSecret).update(timestamp).update(rawBody).digest();
       let supplied;
       try { supplied = Buffer.from(signature, 'base64'); } catch { return false; }
       return supplied.length === expected.length && timingSafeEqual(supplied, expected);

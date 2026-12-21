@@ -35,6 +35,17 @@ test('Cashfree webhook verification uses timestamp plus exact raw bytes and reje
   assert.equal(provider.verifyWebhook(signature, timestamp, '{}'), false);
 });
 
+test('Cashfree webhook verification prefers the endpoint-specific webhook secret', () => {
+  const webhookSecret = 'rotated-endpoint-secret';
+  const provider = createCashfreeProvider({ ...config, CASHFREE_WEBHOOK_SECRET: webhookSecret }, async () => { throw new Error('not used'); });
+  const timestamp = '1787260800000';
+  const raw = Buffer.from('{"type":"PAYMENT_SUCCESS_WEBHOOK"}');
+  const signature = createHmac('sha256', webhookSecret).update(timestamp).update(raw).digest('base64');
+  assert.equal(provider.verifyWebhook(signature, timestamp, raw), true);
+  const apiSecretSignature = createHmac('sha256', config.CASHFREE_CLIENT_SECRET).update(timestamp).update(raw).digest('base64');
+  assert.equal(provider.verifyWebhook(apiSecretSignature, timestamp, raw), false);
+});
+
 test('provider failures are sanitized and do not expose response bodies', async () => {
   const provider = createCashfreeProvider(config, async () => ({ ok: false, status: 401, json: async () => ({ code: 'AUTH_ERROR', secret: 'provider secret text' }) }));
   await assert.rejects(provider.getOrder('essra_123'), (error) => error.message === 'The payment provider could not complete the request.' && !error.message.includes('provider secret text'));

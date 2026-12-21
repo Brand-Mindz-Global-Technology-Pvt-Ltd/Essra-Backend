@@ -18,7 +18,8 @@ Set the following only in the target environment's secret manager or environment
 | --- | --- |
 | `CASHFREE_ENABLED` | `false` until sandbox validation and release approval; use `true` to expose online checkout. |
 | `CASHFREE_ENV` | `sandbox` for certification; `production` only for approved go-live. Selects a hard-coded Cashfree API origin. |
-| `CASHFREE_CLIENT_ID` / `CASHFREE_CLIENT_SECRET` | Server-only credentials for the selected Cashfree environment. |
+| `CASHFREE_CLIENT_ID` / `CASHFREE_CLIENT_SECRET` | Server-only API credentials for the selected Cashfree environment. |
+| `CASHFREE_WEBHOOK_SECRET` | Endpoint-specific secret displayed by Cashfree when configuring this webhook. Used for webhook signature verification; if blank, the API client secret is used for compatibility. |
 | `CASHFREE_API_VERSION` | Pinned Cashfree Payments API version (default `2026-01-01`). |
 | `CASHFREE_RETURN_URL` | HTTPS customer return route, for example `https://essrafoods.com/payments/return`. The backend appends `orderId`. |
 | `CASHFREE_NOTIFY_URL` | HTTPS backend webhook URL, for example `https://api.essrafoods.com/api/v1/payments/cashfree/webhook`. |
@@ -32,6 +33,7 @@ Full backend Cashfree environment reference (secrets belong only in Hostinger's 
 | `CASHFREE_ENV` | Required for intended mode: `sandbox`; switch to `production` only after separate live-payment approval. |
 | `CASHFREE_CLIENT_ID` | Required non-empty rotated sandbox App ID for sandbox mode. |
 | `CASHFREE_CLIENT_SECRET` | Required rotated sandbox secret; never expose to browser/Git/logs. |
+| `CASHFREE_WEBHOOK_SECRET` | Required rotated secret from the webhook endpoint summary; store only in the protected Hostinger backend environment. |
 | `CASHFREE_API_VERSION` | Optional schema default `2026-01-01`; this matches Cashfree's current v6 Payments API reference. |
 | `CASHFREE_RETURN_URL` | Required non-empty HTTPS customer route: `https://essrafoods.com/payments/return`. |
 | `CASHFREE_NOTIFY_URL` | Required non-empty HTTPS webhook: `https://api.essrafoods.com/api/v1/payments/cashfree/webhook`. |

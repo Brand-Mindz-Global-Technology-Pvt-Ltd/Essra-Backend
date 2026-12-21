@@ -33,6 +33,7 @@ const envSchema = z.object({
   CASHFREE_ENV: z.enum(["sandbox", "production"]).default("sandbox"),
   CASHFREE_CLIENT_ID: z.string().default(""),
   CASHFREE_CLIENT_SECRET: z.string().default(""),
+  CASHFREE_WEBHOOK_SECRET: z.string().default(""),
   CASHFREE_API_VERSION: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).default("2026-01-01"),
   CASHFREE_RETURN_URL: z.string().default(""),
   CASHFREE_NOTIFY_URL: z.string().default(""),
