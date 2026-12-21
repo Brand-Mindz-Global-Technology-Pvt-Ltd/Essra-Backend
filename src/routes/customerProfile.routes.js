@@ -48,7 +48,7 @@ export function customerProfileRouter(pool) {
       [id],
     );
     const [rows] = await pool.execute(
-      `SELECT id,order_channel,order_number,status,currency,total,payment_status,payment_method,items,tracking_number,shipped_at,delivered_at,created_at FROM account_orders WHERE user_id=? AND LOWER(status)<>'test' ORDER BY created_at DESC,id DESC LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`,
+      `SELECT id,order_channel,order_number,status,currency,total,payment_status,payment_method,payment_environment,items,tracking_number,shipped_at,delivered_at,created_at FROM account_orders WHERE user_id=? AND LOWER(status)<>'test' ORDER BY created_at DESC,id DESC LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`,
       [id],
     );
     const [items] = rows.length
@@ -72,8 +72,12 @@ export function customerProfileRouter(pool) {
           total: String(row.total),
           currency: row.currency,
           paymentStatus: row.payment_status,
+          paymentMethod: row.payment_method,
+          paymentEnvironment: row.payment_environment,
+          testPayment: row.payment_environment === 'sandbox',
           status: row.status,
-          invoiceNumber: `INV-${row.order_number}`,
+          invoiceNumber: ['sandbox','unknown'].includes(row.payment_environment) ? null : `INV-${row.order_number}`,
+          invoiceAvailable: !['sandbox','unknown'].includes(row.payment_environment),
           trackingNumber: row.tracking_number,
           shippedAt: row.shipped_at,
           deliveredAt: row.delivered_at,

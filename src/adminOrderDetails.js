@@ -5,7 +5,7 @@ import { fail } from "./http.js";
 // customer predicate is enforced in SQL, never only by the browser.
 export async function adminOrderDetails(pool, id, customerId) {
   const [rows] = await pool.execute(
-    `SELECT o.id,o.order_channel,o.order_number,o.status,o.currency,o.total,o.subtotal,o.shipping_amount,o.tax_amount,o.discount_amount,o.coupon_code,o.payment_status,o.payment_method,o.shipping_address,o.items,o.tracking_number,o.shipped_at,o.delivered_at,o.updated_at,o.created_at,u.name customer,u.email,u.phone FROM account_orders o JOIN users u ON u.id=o.user_id WHERE o.id=?${customerId ? " AND o.user_id=? AND LOWER(o.status)<>'test'" : ""}`,
+    `SELECT o.id,o.order_channel,o.order_number,o.status,o.currency,o.total,o.subtotal,o.shipping_amount,o.tax_amount,o.discount_amount,o.coupon_code,o.payment_status,o.payment_method,o.payment_environment,o.shipping_address,o.items,o.tracking_number,o.shipped_at,o.delivered_at,o.updated_at,o.created_at,u.name customer,u.email,u.phone FROM account_orders o JOIN users u ON u.id=o.user_id WHERE o.id=?${customerId ? " AND o.user_id=? AND LOWER(o.status)<>'test'" : ""}`,
     [id, ...(customerId ? [customerId] : [])],
   );
   if (!rows.length) fail(404, "NOT_FOUND", "Order not found.");
@@ -23,7 +23,10 @@ export async function adminOrderDetails(pool, id, customerId) {
     number: row.order_number,
     couponCode: row.coupon_code || null,
     ...orderChannelDetails(row.order_channel),
-    invoiceNumber: `INV-${row.order_number}`,
+    invoiceNumber: ['sandbox','unknown'].includes(row.payment_environment) ? null : `INV-${row.order_number}`,
+    invoiceAvailable: !['sandbox','unknown'].includes(row.payment_environment),
+    paymentEnvironment: row.payment_environment,
+    testPayment: row.payment_environment === 'sandbox',
     customer: row.customer,
     email: row.email,
     status: row.status,

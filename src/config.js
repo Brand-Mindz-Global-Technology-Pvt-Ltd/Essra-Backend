@@ -31,19 +31,13 @@ const envSchema = z.object({
   OTP_SECRET: z.union([z.literal(""),z.string().min(32)]).default(""),
   CASHFREE_ENABLED: z.enum(["true", "false"]).default("false"),
   CASHFREE_ENV: z.enum(["sandbox", "production"]).default("sandbox"),
+  CASHFREE_SANDBOX_TESTER_EMAILS: z.string().default(""),
   CASHFREE_CLIENT_ID: z.string().default(""),
   CASHFREE_CLIENT_SECRET: z.string().default(""),
   CASHFREE_WEBHOOK_SECRET: z.string().default(""),
-  CASHFREE_API_VERSION: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).default("2026-01-01"),
+  CASHFREE_API_VERSION: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).default("2025-01-01"),
   CASHFREE_RETURN_URL: z.string().default(""),
   CASHFREE_NOTIFY_URL: z.string().default(""),
-  CASHFREE_SANDBOX_RETURN_URL: z.string().default(""),
-  CASHFREE_SANDBOX_TESTING_ENABLED: z.enum(["true", "false"]).default("false"),
-  CASHFREE_SANDBOX_TESTER_ADMINS: z.string().default(""),
-  CASHFREE_SANDBOX_TEST_CUSTOMER_NAME: z.string().trim().min(1).max(120).default("ESSRA Sandbox Tester"),
-  CASHFREE_SANDBOX_TEST_CUSTOMER_EMAIL: z.string().trim().email().max(254).default("essra-sandbox-tester@example.invalid"),
-  CASHFREE_SANDBOX_TEST_CUSTOMER_PHONE: z.string().regex(/^\+?[\d ()-]{7,20}$/).default("+919999999999"),
-  CASHFREE_SANDBOX_TEST_AMOUNT: z.string().regex(/^\d{1,10}\.\d{2}$/).default("1.00"),
   CASHFREE_REFUNDS_ENABLED: z.enum(["true", "false"]).default("false"),
 });
 
@@ -103,30 +97,13 @@ export function loadConfig(
     config.CASHFREE_CLIENT_ID && config.CASHFREE_CLIENT_SECRET &&
     config.CASHFREE_RETURN_URL && config.CASHFREE_NOTIFY_URL,
   );
-  config.cashfreeSandboxReturnUrlValid = (() => {
-    if (!config.CASHFREE_SANDBOX_RETURN_URL) return false;
-    try {
-      const url = new URL(config.CASHFREE_SANDBOX_RETURN_URL);
-      return ['http:', 'https:'].includes(url.protocol) &&
-        !url.username && !url.password && !url.hash &&
-        (config.NODE_ENV !== 'production' || url.protocol === 'https:') &&
-        (config.NODE_ENV !== 'production' || config.origins.includes(url.origin)) &&
-        url.pathname === '/admin' && url.searchParams.get('view') === 'payments';
-    } catch { return false; }
-  })();
-  config.cashfreeSandboxTesterAdmins = config.CASHFREE_SANDBOX_TESTER_ADMINS.split(",").map((value) => value.trim().toLowerCase()).filter(Boolean);
-  if (config.cashfreeSandboxTesterAdmins.some((email) => !z.string().email().safeParse(email).success))
-    throw new Error("Invalid configuration: CASHFREE_SANDBOX_TESTER_ADMINS");
-  config.cashfreeSandboxTestingAvailable = Boolean(
-    config.CASHFREE_ENV === "sandbox" &&
-    config.CASHFREE_SANDBOX_TESTING_ENABLED === "true" &&
-    config.cashfreeConfigured &&
-    config.cashfreeSandboxReturnUrlValid &&
-    config.cashfreeSandboxTesterAdmins.length,
-  );
+  config.cashfreeSandboxTesterEmails = config.CASHFREE_SANDBOX_TESTER_EMAILS.split(",").map((value) => value.trim().toLowerCase()).filter(Boolean);
+  if (config.cashfreeSandboxTesterEmails.some((email) => !z.string().email().safeParse(email).success))
+    throw new Error("Invalid configuration: CASHFREE_SANDBOX_TESTER_EMAILS");
   config.cashfreeCustomerPaymentsAvailable = Boolean(
     config.CASHFREE_ENABLED === "true" &&
-    config.cashfreeConfigured,
+    config.cashfreeConfigured &&
+    (config.CASHFREE_ENV === "production" || config.cashfreeSandboxTesterEmails.length > 0),
   );
   for (const key of ["CASHFREE_RETURN_URL", "CASHFREE_NOTIFY_URL"]) {
     const value = config[key];
@@ -138,4 +115,10 @@ export function loadConfig(
       throw new Error(`Invalid configuration: ${key}`);
   }
   return Object.freeze(config);
+}
+
+export function cashfreeCustomerPaymentsAvailableFor(config, user) {
+  if (!config.cashfreeCustomerPaymentsAvailable) return false;
+  return config.CASHFREE_ENV === 'production' ||
+    (config.cashfreeSandboxTesterEmails || []).includes(String(user?.email || '').trim().toLowerCase());
 }

@@ -60,7 +60,7 @@ export function adminRouter(pool, config, authenticate) {
     const source = "FROM account_orders o JOIN users u ON u.id=o.user_id";
     const [[count]] = await pool.execute(`SELECT COUNT(*) total ${source}${where}`, params);
     const [rows] = await pool.execute(
-      `SELECT o.id,o.order_number,o.total,o.currency,o.created_at,o.status,o.order_channel,u.name customer ${source}${where} ORDER BY o.created_at DESC,o.id DESC LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`,
+      `SELECT o.id,o.order_number,o.total,o.currency,o.created_at,o.status,o.order_channel,o.payment_status,o.payment_method,o.payment_environment,u.name customer ${source}${where} ORDER BY o.created_at DESC,o.id DESC LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`,
       params,
     );
     const [statuses] = await pool.execute("SELECT DISTINCT status FROM account_orders ORDER BY status");
@@ -74,6 +74,10 @@ export function adminRouter(pool, config, authenticate) {
         currency: row.currency,
         createdAt: row.created_at,
         status: row.status,
+        paymentStatus: row.payment_status,
+        paymentMethod: row.payment_method,
+        paymentEnvironment: row.payment_environment,
+        testPayment: row.payment_environment === 'sandbox',
       })),
       total: Number(count.total), page, pageSize,
       statuses: statuses.map(row => row.status),
@@ -101,13 +105,13 @@ export function adminRouter(pool, config, authenticate) {
     const [[products]] = await pool.execute('SELECT COUNT(*) total FROM products');
     // Keep different currencies separate rather than adding incompatible amounts.
     const [totals] = await pool.execute(
-      "SELECT currency,SUM(total) revenue FROM account_orders WHERE created_at>=DATE_SUB(UTC_TIMESTAMP(),INTERVAL ? DAY) AND status NOT IN ('cancelled','test') GROUP BY currency",
+      "SELECT currency,SUM(total) revenue FROM account_orders WHERE created_at>=DATE_SUB(UTC_TIMESTAMP(),INTERVAL ? DAY) AND status NOT IN ('cancelled','test') AND (payment_environment IS NULL OR payment_environment='production') GROUP BY currency",
       [days],
     );
     const currency = totals.length === 1 ? totals[0].currency : null;
     const [sales] = currency
       ? await pool.execute(
-          "SELECT DATE_FORMAT(created_at,'%Y-%m-%d') label,SUM(total) revenue FROM account_orders WHERE created_at>=DATE_SUB(UTC_TIMESTAMP(),INTERVAL ? DAY) AND status NOT IN ('cancelled','test') AND currency=? GROUP BY label ORDER BY label",
+          "SELECT DATE_FORMAT(created_at,'%Y-%m-%d') label,SUM(total) revenue FROM account_orders WHERE created_at>=DATE_SUB(UTC_TIMESTAMP(),INTERVAL ? DAY) AND status NOT IN ('cancelled','test') AND (payment_environment IS NULL OR payment_environment='production') AND currency=? GROUP BY label ORDER BY label",
           [days, currency],
         )
       : [[]];
