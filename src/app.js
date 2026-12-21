@@ -14,6 +14,7 @@ import { createSignupMailer } from "./mail.js";
 import { contactRouter } from "./routes/contact.routes.js";
 import { productRouter } from './routes/product.routes.js';
 import { publicBlogRouter } from './routes/blog.routes.js';
+import { cashfreeWebhookRouter } from './routes/payment.routes.js';
 
 export function createApp({ pool, config, logRequests = true, mailer = createSignupMailer(config), sms }) {
   const app = express();
@@ -56,7 +57,7 @@ export function createApp({ pool, config, logRequests = true, mailer = createSig
   );
   app.use('/api/v1/contact', express.json({ limit: '3mb' }));
   app.use("/api/v1/admin/products", express.json({ limit: "4mb" }));
-  app.use(express.json({ limit: "100kb" }));
+  app.use(express.json({ limit: "100kb", verify: (req, _res, buffer) => { if (req.originalUrl?.split('?')[0] === '/api/v1/payments/cashfree/webhook') req.rawBody = Buffer.from(buffer); } }));
   app.use(cookieParser());
   app.use(
     "/api",
@@ -111,6 +112,7 @@ export function createApp({ pool, config, logRequests = true, mailer = createSig
   app.use('/api/v1/catalog/categories',publicCategoryRouter(pool));
   app.use('/api/v1/blogs', publicBlogRouter(pool));
   app.use('/api/v1/contact', contactRouter(pool, mailer));
+  app.use('/api/v1/payments/cashfree', cashfreeWebhookRouter(pool, config));
   app.use("/api/v1/account", accountRouter(pool, authenticate, config, sms));
   const authenticateAdmin = adminMiddleware(pool, config);
   app.use("/api/v1/admin/auth", adminAuthRouter(pool, config, authenticateAdmin, { mailer }));

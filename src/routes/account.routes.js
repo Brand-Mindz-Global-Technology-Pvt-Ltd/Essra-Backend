@@ -11,6 +11,7 @@ import { z } from "zod";
 import { parse, text, ok, fail } from "../http.js";
 import { transaction } from "../db.js";
 import { orderRouter } from "./order.routes.js";
+import { customerPaymentRouter } from './payment.routes.js';
 
 const phone = text(30).refine(value => /^\+?[\d ().-]+$/.test(value) && value.replace(/\D/g, "").length >= 7 && value.replace(/\D/g, "").length <= 15, "Enter a valid phone number.");
 const addressSchema = z.object({ label: text(40), recipient: text(100), phone, line1: text(200), line2: z.string().trim().max(200).default(""), city: text(100), region: text(100), postalCode: z.string().trim().max(20).default(""), country: text(100), isDefault: z.boolean().default(false), addressType:z.enum(["Billing","Shipping"]).nullable().optional(), landmark:z.string().trim().max(150).default("") }).strict();
@@ -51,7 +52,8 @@ export function accountRouter(pool, authenticate, config={}, sms) {
   router.use(authenticate);
   router.use('/products/:productId/reviews',customerReviewsRouter(pool));
   router.use("/mobile", mobileChangeRouter(pool,config,sms));
-  router.use("/orders", orderRouter(pool));
+  router.use("/orders", orderRouter(pool, config));
+  router.use('/payments', customerPaymentRouter(pool, config));
   router.get("/", async (req, res) => {
     const [[users], [addresses]] = await Promise.all([
       pool.execute("SELECT id,customer_number,name,username,email,phone,registration_source,active,created_at,avatar_data,avatar_mime FROM users WHERE id=?", [req.user.id]),

@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import express from 'express';
+import { request as httpRequest } from 'node:http';
 import { accountRouter } from '../src/routes/account.routes.js';
 import { errorHandler } from '../src/http.js';
 
@@ -15,7 +16,7 @@ test('cash on delivery orders use server prices, atomic writes and idempotent cu
       calls.push({ sql, params });
       if(sql.startsWith('SELECT id,active FROM users'))return [[{id:'customer-id',active:1}]];
       if(sql.startsWith('SELECT token_hash,csrf_token FROM sessions'))return [[{token_hash:'a'.repeat(64),csrf_token:'test-csrf'}]];
-      if (sql.startsWith('SELECT id,order_number')) return [saved ? [saved] : []];
+      if (sql.startsWith('SELECT id,order_number')) return [saved ? [{ id: saved.id, number: saved.order_number, total: '398.00', subtotal: '398.00', discount_amount: '0.00', coupon_code: null, payment_method: 'cash_on_delivery', order_channel: saved.order_channel }] : []];
       if (sql.startsWith('SELECT p.id')) return [[{id:'samba-rava',name:'Samba Rava',price:fixturePrice,active:1,in_stock:1}]];
       if (sql.startsWith('INSERT INTO account_orders')) saved = {id:params[0],order_number:params[2],order_channel:params.at(-1)};
       return [[]];
@@ -31,7 +32,12 @@ test('cash on delivery orders use server prices, atomic writes and idempotent cu
   t.after(()=>{server.closeAllConnections();server.close();});
   const url=`http://127.0.0.1:${server.address().port}/account/orders`;
   const body={requestId:'11111111-1111-4111-8111-111111111111',items:[{productId:'samba-rava',quantity:2}],delivery:{name:'Test Customer',email:'test@example.invalid',phone:'+4915112345678',address:'Test street',city:'Berlin',region:'Berlin',postalCode:'10115',country:'Germany'}};
-  const post=(input,authenticated=true)=>fetch(url,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':'test-csrf',...(authenticated?{Authorization:'test'}:{})},body:JSON.stringify(input)});
+  const post=(input,authenticated=true)=>new Promise((resolve,reject)=>{
+    const request=httpRequest(url,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':'test-csrf',...(authenticated?{Authorization:'test'}:{})}},response=>{
+      let raw=''; response.setEncoding('utf8'); response.on('data',chunk=>raw+=chunk); response.on('end',()=>resolve({status:response.statusCode,json:async()=>JSON.parse(raw)}));
+    });
+    request.on('error',reject); request.end(JSON.stringify(input));
+  });
   assert.equal((await post(body,false)).status,401);
   assert.equal(calls.length,0);
   assert.equal((await post({...body,items:[{productId:'unknown',quantity:1}]})).status,409);
@@ -43,6 +49,7 @@ test('cash on delivery orders use server prices, atomic writes and idempotent cu
   fixturePrice='199.00';
   const first=await post(body); assert.equal(first.status,201);
   const data=(await first.json()).data;
+  saved.id=data.id;
   assert.equal(data.channel,'Online');assert.equal(data.orderSource,'Website');assert.equal(insertChannel(calls),'Online');
   assert.equal(data.status,'pending'); assert.equal(data.paymentStatus,'unpaid');
   const insert=calls.find(call=>call.sql.startsWith('INSERT INTO account_orders'));

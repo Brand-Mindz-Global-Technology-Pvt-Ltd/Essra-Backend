@@ -22,8 +22,10 @@ export async function financialTotals(db, { customerIds = [], orderId } = {}) {
     SUM(COALESCE(f.gross_paid,0)) gross_paid,SUM(COALESCE(f.refunded,0)) refunded
     FROM account_orders o LEFT JOIN order_financial_reconciliations c ON c.order_id=o.id
     LEFT JOIN (SELECT order_id,SUM(CASE WHEN kind='Payment' AND status='Completed' THEN amount ELSE 0 END) gross_paid,
-      SUM(CASE WHEN kind='Refund' AND status='Completed' THEN amount ELSE 0 END) refunded
-      FROM order_financial_records GROUP BY order_id) f ON f.order_id=o.id
+      SUM(CASE WHEN kind='Refund' AND status='Completed' THEN amount ELSE 0 END) refunded FROM (
+        SELECT order_id,kind,status,amount FROM order_financial_records
+        UNION ALL SELECT order_id,kind,status,amount FROM cashfree_payment_transactions
+      ) all_financial_records GROUP BY order_id) f ON f.order_id=o.id
     WHERE ${scope} AND LOWER(o.status)<>'test' GROUP BY o.user_id,o.currency ORDER BY o.currency`,
     orderId ? [orderId] : customerIds,
   );

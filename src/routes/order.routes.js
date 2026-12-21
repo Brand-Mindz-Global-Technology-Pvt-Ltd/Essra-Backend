@@ -10,6 +10,7 @@ import { lockCheckoutSession } from '../customerSession.js';
 import { parse,text,ok,fail } from '../http.js';
 const inputSchema=z.object({
  couponCode:z.preprocess(value=>value===''?undefined:value,couponCodeInput.optional()),
+ paymentMethod:z.enum(['cash_on_delivery','cashfree']).default('cash_on_delivery'),
  requestId:z.string().uuid(),expectedTotal:z.number().nonnegative().max(100000000).optional(),
  items:z.array(z.object({productId:text(100),quantity:z.number().int().min(1).max(99)}).strict()).min(1).max(100),
  delivery:z.object({name:text(100),email:z.string().trim().email().max(254),phone:text(30),address:text(250),city:text(100),region:text(100),postalCode:z.string().trim().max(20),country:text(100)}).strict(),
@@ -29,7 +30,7 @@ async function pricedCart(connection,inputItems){
  if(!Number.isSafeInteger(cents)||cents>10000000000)fail(422,'ORDER_LIMIT','This order exceeds the supported amount.');
  return items;
 }
-export function orderRouter(pool){
+export function orderRouter(pool, config={}){
  const router=Router();
  const quoteLimiter=rateLimit({windowMs:60000,limit:30,standardHeaders:'draft-8',legacyHeaders:false,keyGenerator:req=>req.user.id});
  router.post('/quote',quoteLimiter,async(req,res)=>{
@@ -44,6 +45,7 @@ export function orderRouter(pool){
  });
  router.post('/',async(req,res)=>{
   const input=parse(inputSchema,req.body);
+  if(input.paymentMethod==='cashfree'&&(config.CASHFREE_ENABLED!=='true'||!config.cashfreeConfigured))fail(503,'ONLINE_PAYMENT_UNAVAILABLE','Online payments are temporarily unavailable. Choose cash on delivery or try again later.');
   const address=validateAddress({phone:input.delivery.phone,line1:input.delivery.address,country:input.delivery.country,postalCode:input.delivery.postalCode});
   input.delivery={...input.delivery,phone:address.phone,country:address.country,postalCode:address.postalCode};
   const ids=input.items.map(item=>item.productId);
@@ -52,14 +54,14 @@ export function orderRouter(pool){
   const order=await transaction(pool,async connection=>{
    // Validate again after locking: middleware authentication can now be stale.
    await lockCheckoutSession(connection,req.user,req.get('X-CSRF-Token'));
-   const [existing]=await connection.execute('SELECT id,order_number,total,subtotal,discount_amount,coupon_code,order_channel FROM account_orders WHERE order_number=? AND user_id=?',[number,req.user.id]);
-   if(existing.length)return {id:existing[0].id,number:existing[0].order_number,total:Number(existing[0].total),subtotal:Number(existing[0].subtotal),discount:Number(existing[0].discount_amount||0),couponCode:existing[0].coupon_code||null,...orderChannelDetails(existing[0].order_channel)};
+   const [existing]=await connection.execute('SELECT id,order_number,total,subtotal,discount_amount,coupon_code,order_channel,payment_method FROM account_orders WHERE order_number=? AND user_id=?',[number,req.user.id]);
+   if(existing.length){if(existing[0].payment_method!==input.paymentMethod)fail(409,'CHECKOUT_ALREADY_STARTED','This checkout was already started with a different payment method. Start a new checkout.');return {id:existing[0].id,number:existing[0].order_number,total:Number(existing[0].total),subtotal:Number(existing[0].subtotal),discount:Number(existing[0].discount_amount||0),couponCode:existing[0].coupon_code||null,paymentMethod:existing[0].payment_method,...orderChannelDetails(existing[0].order_channel)};}
    const items=await pricedCart(connection,input.items);
    const quote=await couponQuote(connection,input.couponCode,req.user.id,items);
    const total=quote.total;
    if(input.expectedTotal!=null&&Math.round(input.expectedTotal*100)!==Math.round(total*100))fail(409,'PRICE_CHANGED','Product prices have changed. Review your updated cart before placing the order.');
    const id=randomUUID();
-   await connection.execute("INSERT INTO account_orders(id,user_id,order_number,status,currency,total,subtotal,payment_status,payment_method,shipping_address,items,order_channel) VALUES(?,?,?,'pending','INR',?,?,'unpaid','cash_on_delivery',?,?,?)",[id,req.user.id,number,total,quote.subtotal,JSON.stringify({...input.delivery,recipient:input.delivery.name,line1:input.delivery.address}),JSON.stringify(items),orderChannelFor('website-checkout')]);
+   await connection.execute("INSERT INTO account_orders(id,user_id,order_number,status,currency,total,subtotal,payment_status,payment_method,shipping_address,items,order_channel) VALUES(?,?,?,'pending','INR',?,?,'unpaid',?,?,?,?)",[id,req.user.id,number,total,quote.subtotal,input.paymentMethod,JSON.stringify({...input.delivery,recipient:input.delivery.name,line1:input.delivery.address}),JSON.stringify(items),orderChannelFor('website-checkout')]);
    if(quote.couponId){
     await connection.execute('UPDATE account_orders SET discount_amount=?,coupon_code=? WHERE id=?',[quote.discount,quote.couponCode,id]);
     await connection.execute('INSERT INTO coupon_redemptions(order_id,coupon_id,user_id,discount_amount) VALUES(?,?,?,?)',[id,quote.couponId,req.user.id,quote.discount]);
@@ -67,7 +69,7 @@ export function orderRouter(pool){
    }
    await connection.execute("INSERT INTO order_financial_reconciliations(order_id,history_complete,source,evidence_reference) VALUES(?,TRUE,'WebsiteCheckout',?)",[id,'checkout:'+input.requestId]);
    for(const item of items)await connection.execute('INSERT INTO account_order_items(id,order_id,product_id,product_name,quantity,unit_price) VALUES(?,?,?,?,?,?)',[randomUUID(),id,item.productId,item.name,item.quantity,item.unitPrice]);
-   return {id,number,total,subtotal:quote.subtotal,discount:quote.discount,couponCode:quote.couponCode,...orderChannelDetails(orderChannelFor('website-checkout'))};
+   return {id,number,total,subtotal:quote.subtotal,discount:quote.discount,couponCode:quote.couponCode,paymentMethod:input.paymentMethod,...orderChannelDetails(orderChannelFor('website-checkout'))};
   });
   return ok(res,{...order,currency:'INR',status:'pending',paymentStatus:'unpaid'},201);
  });

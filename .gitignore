@@ -3,13 +3,19 @@ node_modules/
 .env
 .env.*
 !.env.example
+!.env.test.example
+!.env.server-test.example
 coverage/
+dist/
+build/
 *.log
-
-# Local previews and scratch files
+npm-debug.log*
+*.sql.gz
+*.dump
+*.backup
+*.bak
+*.tmp
 /tmp/
 /artifacts/
-*.tmp
-*.bak
 .DS_Store
 Thumbs.db
