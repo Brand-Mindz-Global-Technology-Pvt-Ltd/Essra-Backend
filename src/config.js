@@ -39,6 +39,7 @@ const envSchema = z.object({
   CASHFREE_NOTIFY_URL: z.string().default(""),
   CASHFREE_SANDBOX_RETURN_URL: z.string().default(""),
   CASHFREE_SANDBOX_TESTING_ENABLED: z.enum(["true", "false"]).default("false"),
+  CASHFREE_SANDBOX_CHECKOUT_ENABLED: z.enum(["true", "false"]).default("false"),
   CASHFREE_SANDBOX_TESTER_ADMINS: z.string().default(""),
   CASHFREE_SANDBOX_TEST_CUSTOMER_NAME: z.string().trim().min(1).max(120).default("ESSRA Sandbox Tester"),
   CASHFREE_SANDBOX_TEST_CUSTOMER_EMAIL: z.string().trim().email().max(254).default("essra-sandbox-tester@example.invalid"),
@@ -123,6 +124,10 @@ export function loadConfig(
     config.cashfreeConfigured &&
     config.cashfreeSandboxReturnUrlValid &&
     config.cashfreeSandboxTesterAdmins.length,
+  );
+  config.cashfreeSandboxCheckoutAvailable = Boolean(
+    config.cashfreeSandboxTestingAvailable &&
+    config.CASHFREE_SANDBOX_CHECKOUT_ENABLED === "true",
   );
   config.cashfreeCustomerPaymentsAvailable = Boolean(
     config.CASHFREE_ENV === "production" &&

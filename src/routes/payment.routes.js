@@ -6,6 +6,9 @@ import { parse, ok, fail } from '../http.js';
 import { transaction } from '../db.js';
 import { minorUnits } from '../financialAmounts.js';
 import { createCashfreeProvider } from '../cashfreeProvider.js';
+import { couponCodeInput, couponQuote } from '../coupons.js';
+import { lockCheckoutSession } from '../customerSession.js';
+import { validateAddress } from '../customerValidation.js';
 
 const uuid = z.string().uuid();
 const amountCents = (value) => {
@@ -16,7 +19,20 @@ const requireSandboxAdmin = (req, config) => {
   if (!config.cashfreeSandboxTestingAvailable) fail(503, 'SANDBOX_TESTING_UNAVAILABLE', 'Restricted sandbox testing is not enabled.');
   if (!config.cashfreeSandboxTesterAdmins.includes(String(req.admin?.email || '').toLowerCase())) fail(403, 'SANDBOX_TESTER_NOT_ALLOWED', 'This admin account is not approved for sandbox testing.');
 };
+async function sandboxOwnerAdminId(db, config) {
+  const emails = config.cashfreeSandboxTesterAdmins || [];
+  if (!emails.length) return null;
+  const [admins] = await db.execute(`SELECT id FROM admin WHERE active=1 AND LOWER(email) IN (${emails.map(() => '?').join(',')}) ORDER BY email LIMIT 1`, emails);
+  return admins[0]?.id || null;
+}
 const safeReason = (value) => String(value || '').replace(/[^a-zA-Z0-9 _.-]/g, '').slice(0, 180) || 'Payment not completed';
+const sandboxCheckoutInput = z.object({
+  requestId: uuid,
+  expectedTotal: z.number().nonnegative().max(100000000),
+  couponCode: z.preprocess((value) => value === '' ? undefined : value, couponCodeInput.optional()),
+  items: z.array(z.object({ productId: z.string().trim().min(1).max(100), quantity: z.number().int().min(1).max(99) }).strict()).min(1).max(100),
+  delivery: z.object({ name: z.string().trim().min(1).max(100), email: z.string().trim().email().max(254), phone: z.string().trim().min(7).max(30), address: z.string().trim().min(1).max(250), city: z.string().trim().min(1).max(100), region: z.string().trim().min(1).max(100), postalCode: z.string().trim().max(20), country: z.string().trim().min(1).max(100) }).strict(),
+}).strict();
 // Cashfree's dashboard connectivity probe is a non-payment WEBHOOK envelope.
 // Acknowledge only its documented/reported sentinel payload; never infer a
 // payment from this request or write it to the payment/event ledgers.
@@ -230,10 +246,87 @@ async function verifySandboxAttempt(pool, provider, attemptId) {
   return { status: 'paid', testMode: true, attemptId, orderNumber: attempt.test_order_number };
 }
 
+async function createCustomerSandboxAttempt(pool, config, provider, user, input, csrfToken) {
+  if (!config.cashfreeSandboxCheckoutAvailable || config.CASHFREE_ENV !== 'sandbox') fail(503, 'SANDBOX_CHECKOUT_UNAVAILABLE', 'Test checkout is temporarily unavailable.');
+  if (String(input.delivery.email).toLowerCase() !== String(user.email).toLowerCase()) fail(422, 'EMAIL_MISMATCH', 'Use the email address on your signed-in account.');
+  const address = validateAddress({ phone: input.delivery.phone, line1: input.delivery.address, country: input.delivery.country, postalCode: input.delivery.postalCode });
+  const selected = await transaction(pool, async (db) => {
+    await lockCheckoutSession(db, user, csrfToken);
+    const ownerAdminId = await sandboxOwnerAdminId(db, config);
+    if (!ownerAdminId) fail(503, 'SANDBOX_CHECKOUT_UNAVAILABLE', 'Test checkout is not configured for an active administrator.');
+    const ids = input.items.map((item) => item.productId);
+    if (new Set(ids).size !== ids.length) fail(422, 'INVALID_ITEMS', 'Choose unique products for checkout.');
+    const [products] = await db.execute(`SELECT p.id,p.name,p.price,p.active,p.in_stock,c.active category_active FROM products p LEFT JOIN category c ON c.id=p.category_id WHERE p.id IN (${ids.map(() => '?').join(',')}) ORDER BY p.id FOR UPDATE`, ids);
+    const items = input.items.map((item) => {
+      const product = products.find((row) => row.id === item.productId);
+      if (!product || !product.active || !product.in_stock || product.category_active === 0) fail(409, 'PRODUCT_UNAVAILABLE', 'One or more products are no longer available. Refresh your cart.');
+      const cents = Math.round(Number(product.price) * 100);
+      if (!Number.isSafeInteger(cents) || cents < 0) fail(409, 'PRODUCT_UNAVAILABLE', 'A product price could not be confirmed.');
+      return { productId: item.productId, name: product.name, quantity: item.quantity, unitPrice: cents / 100, lineTotal: cents * item.quantity / 100 };
+    });
+    const quote = await couponQuote(db, input.couponCode, user.id, items);
+    if (amountCents(quote.total) < 1n) fail(422, 'TEST_AMOUNT_TOO_LOW', 'Test checkout must have a payable amount of at least ₹0.01.');
+    if (Math.round(input.expectedTotal * 100) !== Math.round(quote.total * 100)) fail(409, 'PRICE_CHANGED', 'Product prices have changed. Review your updated cart before continuing.');
+    const testOrderNumber = `ESSRA-SBX-C-${input.requestId.replaceAll('-', '').toUpperCase()}`;
+    const [existing] = await db.execute('SELECT * FROM cashfree_sandbox_orders WHERE test_order_number=? AND created_by_admin_id=? FOR UPDATE', [testOrderNumber, ownerAdminId]);
+    let order = existing[0];
+    if (!order) {
+      const id = randomUUID();
+      await db.execute("INSERT INTO cashfree_sandbox_orders(id,test_order_number,created_by_admin_id,customer_name,customer_email,customer_phone,amount,currency,status) VALUES(?,?,?,?,?,?,?,'INR','Created')", [id, testOrderNumber, ownerAdminId, input.delivery.name, user.email, address.phone, quote.total]);
+      order = { id, test_order_number: testOrderNumber, amount: quote.total, currency: 'INR', status: 'Created' };
+    } else if (String(order.customer_email).toLowerCase() !== String(user.email).toLowerCase()) fail(409, 'CHECKOUT_ALREADY_STARTED', 'This test checkout belongs to a different account.');
+    if (order.status === 'Paid') fail(409, 'TEST_PAYMENT_ALREADY_COMPLETED', 'This test checkout is already complete. Start a new checkout to test again.');
+    if (order.status === 'Review') fail(409, 'SANDBOX_PAYMENT_RECONCILIATION_PENDING', 'This test payment needs reconciliation before retrying.');
+    const [pending] = await db.execute("SELECT * FROM cashfree_sandbox_payment_attempts WHERE sandbox_order_id=? AND status IN ('Creating','Pending','Unknown') ORDER BY attempt_number DESC LIMIT 1 FOR UPDATE", [order.id]);
+    if (pending.length) {
+      const attempt = pending[0];
+      if (attempt.status !== 'Pending' || (attempt.session_expires_at && new Date(attempt.session_expires_at).getTime() <= Date.now())) fail(409, 'SANDBOX_PAYMENT_RECONCILIATION_PENDING', 'The previous test payment must be checked before trying again.');
+      return { order, attempt, reused: true };
+    }
+    const [[number]] = await db.execute('SELECT COALESCE(MAX(attempt_number),0)+1 nextAttempt FROM cashfree_sandbox_payment_attempts WHERE sandbox_order_id=?', [order.id]);
+    if (order.status === 'Failed') await db.execute("UPDATE cashfree_sandbox_orders SET status='Created' WHERE id=? AND status='Failed'", [order.id]);
+    const id = randomUUID(), providerOrderId = `essra_sbx_${randomUUID().replaceAll('-', '')}`, idempotencyKey = randomUUID();
+    await db.execute("INSERT INTO cashfree_sandbox_payment_attempts(id,sandbox_order_id,provider_order_id,idempotency_key,attempt_number,amount,currency,status) VALUES(?,?,?,?,?,?,?,'Creating')", [id, order.id, providerOrderId, idempotencyKey, number.nextAttempt, order.amount, order.currency]);
+    return { order, attempt: { id, sandbox_order_id: order.id, provider_order_id: providerOrderId, idempotency_key: idempotencyKey, amount: order.amount, currency: order.currency }, reused: false };
+  });
+  if (selected.reused) return { status: selected.attempt.status, testMode: true, environment: 'sandbox', attemptId: selected.attempt.id, paymentSessionId: selected.attempt.payment_session_id };
+  const returnUrl = new URL(config.CASHFREE_RETURN_URL);
+  returnUrl.searchParams.set('sandboxAttemptId', selected.attempt.id);
+  try {
+    const response = await provider.createOrder({
+      order_id: selected.attempt.provider_order_id,
+      order_amount: Number(amountCents(selected.order.amount)) / 100,
+      order_currency: 'INR',
+      customer_details: { customer_id: `essra_sbx_c_${user.id.replaceAll('-', '').slice(0, 24)}`, customer_name: input.delivery.name, customer_email: user.email, customer_phone: address.phone.replace(/\D/g, '').slice(-10) },
+      order_meta: { return_url: returnUrl.toString(), notify_url: config.CASHFREE_NOTIFY_URL },
+      order_note: `ESSRA test checkout ${selected.order.test_order_number}`.slice(0, 250),
+    }, selected.attempt.idempotency_key);
+    if (!response?.payment_session_id || response?.order_id !== selected.attempt.provider_order_id) throw new Error('Invalid Cashfree response');
+    await pool.execute("UPDATE cashfree_sandbox_payment_attempts SET cashfree_order_id=?,payment_session_id=?,session_expires_at=?,status='Pending' WHERE id=? AND status IN ('Creating','Unknown')", [String(response.cf_order_id || ''), response.payment_session_id, response.order_expiry_time ? new Date(response.order_expiry_time) : null, selected.attempt.id]);
+    return { status: 'Pending', testMode: true, environment: 'sandbox', attemptId: selected.attempt.id, paymentSessionId: response.payment_session_id };
+  } catch (error) {
+    await pool.execute('UPDATE cashfree_sandbox_payment_attempts SET status=?,failure_reason=? WHERE id=?', [error.status === 503 ? 'Unknown' : 'Failed', safeReason(error.providerCode || error.message), selected.attempt.id]);
+    throw error;
+  }
+}
+
 export function customerPaymentRouter(pool, config, provider = createCashfreeProvider(config)) {
   const router = Router();
   const limiter = rateLimit({ windowMs: 60_000, limit: 12, standardHeaders: 'draft-8', legacyHeaders: false, keyGenerator: (req) => req.user.id });
-  router.get('/config', (_req, res) => ok(res, { cashfreeEnabled: cashfreeEnabled(config), environment: cashfreeEnabled(config) ? config.CASHFREE_ENV : null, currency: 'INR' }));
+  router.get('/config', (_req, res) => ok(res, { cashfreeEnabled: cashfreeEnabled(config), sandboxCheckoutEnabled: config.cashfreeSandboxCheckoutAvailable === true, environment: cashfreeEnabled(config) ? config.CASHFREE_ENV : config.cashfreeSandboxCheckoutAvailable ? 'sandbox' : null, currency: 'INR' }));
+  router.post('/cashfree/sandbox-checkout', limiter, async (req, res) => {
+    const input = parse(sandboxCheckoutInput, req.body);
+    return ok(res, await createCustomerSandboxAttempt(pool, config, provider, req.user, input, req.get('X-CSRF-Token')), 201);
+  });
+  router.post('/cashfree/sandbox-checkout/verify', limiter, async (req, res) => {
+    if (!config.cashfreeSandboxCheckoutAvailable) fail(503, 'SANDBOX_CHECKOUT_UNAVAILABLE', 'Test checkout is temporarily unavailable.');
+    const { attemptId } = parse(z.object({ attemptId: uuid }).strict(), req.body);
+    const ownerAdminId = await sandboxOwnerAdminId(pool, config);
+    if (!ownerAdminId) fail(503, 'SANDBOX_CHECKOUT_UNAVAILABLE', 'Test checkout is not configured for an active administrator.');
+    const [owned] = await pool.execute('SELECT a.id FROM cashfree_sandbox_payment_attempts a JOIN cashfree_sandbox_orders o ON o.id=a.sandbox_order_id WHERE a.id=? AND o.created_by_admin_id=? AND LOWER(o.customer_email)=?', [attemptId, ownerAdminId, String(req.user.email).toLowerCase()]);
+    if (!owned.length) fail(404, 'PAYMENT_NOT_FOUND', 'Payment attempt not found.');
+    return ok(res, await verifySandboxAttempt(pool, provider, attemptId));
+  });
   router.post('/cashfree/create-order', limiter, async (req, res) => {
     const { orderId } = parse(z.object({ orderId: uuid }).strict(), req.body);
     return ok(res, await createAttempt(pool, config, provider, orderId, req.user.id), 201);

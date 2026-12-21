@@ -18,7 +18,16 @@ const production = {
 test('sandbox checkout stays separate from public customer payments', () => {
   const config = loadConfig(production);
   assert.equal(config.cashfreeSandboxTestingAvailable, true);
+  assert.equal(config.cashfreeSandboxCheckoutAvailable, false);
   assert.equal(config.cashfreeCustomerPaymentsAvailable, false);
+});
+
+test('customer test checkout needs its own explicit flag and remains sandbox only', () => {
+  const config = loadConfig({ ...production, CASHFREE_SANDBOX_CHECKOUT_ENABLED: 'true' });
+  assert.equal(config.cashfreeSandboxCheckoutAvailable, true);
+  assert.equal(config.cashfreeCustomerPaymentsAvailable, false);
+  assert.equal(loadConfig({ ...production, CASHFREE_SANDBOX_CHECKOUT_ENABLED: 'false' }).cashfreeSandboxCheckoutAvailable, false);
+  assert.equal(loadConfig({ ...production, CASHFREE_ENV: 'production', CASHFREE_SANDBOX_CHECKOUT_ENABLED: 'true' }).cashfreeSandboxCheckoutAvailable, false);
 });
 
 test('sandbox testing fails closed without allowlisted admin or explicit enablement', () => {
