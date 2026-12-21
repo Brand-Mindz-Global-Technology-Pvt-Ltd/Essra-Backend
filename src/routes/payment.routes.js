@@ -17,6 +17,16 @@ const requireSandboxAdmin = (req, config) => {
   if (!config.cashfreeSandboxTesterAdmins.includes(String(req.admin?.email || '').toLowerCase())) fail(403, 'SANDBOX_TESTER_NOT_ALLOWED', 'This admin account is not approved for sandbox testing.');
 };
 const safeReason = (value) => String(value || '').replace(/[^a-zA-Z0-9 _.-]/g, '').slice(0, 180) || 'Payment not completed';
+// Cashfree's dashboard connectivity probe is a non-payment WEBHOOK envelope.
+// Acknowledge only its documented/reported sentinel payload; never infer a
+// payment from this request or write it to the payment/event ledgers.
+const isCashfreeDashboardProbe = (body) => body?.type === 'WEBHOOK'
+  && typeof body.event_time === 'string'
+  && Number.isFinite(Date.parse(body.event_time))
+  && body.data?.test_object?.test_key === 'test_value'
+  && Object.keys(body).sort().join(',') === 'data,event_time,type'
+  && Object.keys(body.data || {}).join(',') === 'test_object'
+  && Object.keys(body.data.test_object || {}).sort().join(',') === 'test_key';
 
 async function ownedOrder(db, orderId, userId, lock = false) {
   const [rows] = await db.execute(`SELECT id,user_id,order_number,status,currency,total,payment_status,payment_method,shipping_address FROM account_orders WHERE id=? AND user_id=?${lock ? ' FOR UPDATE' : ''}`, [orderId, userId]);
@@ -255,6 +265,9 @@ export function customerPaymentRouter(pool, config, provider = createCashfreePro
 export function cashfreeWebhookRouter(pool, config, provider = createCashfreeProvider(config)) {
   const router = Router();
   router.post('/webhook', async (req, res) => {
+    // The dashboard's endpoint test is not a payment notification and has no
+    // signature. Return a harmless acknowledgement for this exact sentinel.
+    if (isCashfreeDashboardProbe(req.body)) return res.status(200).json({ data: { accepted: true, test: true } });
     const signature = req.get('x-webhook-signature'), timestamp = req.get('x-webhook-timestamp');
     if (!provider.verifyWebhook(signature, timestamp, req.rawBody)) fail(401, 'WEBHOOK_SIGNATURE_INVALID', 'Invalid payment notification.');
     const body = req.body;
