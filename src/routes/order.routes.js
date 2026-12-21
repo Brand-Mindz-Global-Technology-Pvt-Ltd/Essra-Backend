@@ -11,7 +11,7 @@ import { parse,text,ok,fail } from '../http.js';
 import { cashfreeCustomerPaymentsAvailableFor } from '../config.js';
 const inputSchema=z.object({
  couponCode:z.preprocess(value=>value===''?undefined:value,couponCodeInput.optional()),
- paymentMethod:z.enum(['cash_on_delivery','cashfree']).default('cash_on_delivery'),
+ paymentMethod:z.literal('cashfree').default('cashfree'),
  requestId:z.string().uuid(),expectedTotal:z.number().nonnegative().max(100000000).optional(),
  items:z.array(z.object({productId:text(100),quantity:z.number().int().min(1).max(99)}).strict()).min(1).max(100),
  delivery:z.object({name:text(100),email:z.string().trim().email().max(254),phone:text(30),address:text(250),city:text(100),region:text(100),postalCode:z.string().trim().max(20),country:text(100)}).strict(),
@@ -46,7 +46,7 @@ export function orderRouter(pool, config={}){
  });
  router.post('/',async(req,res)=>{
   const input=parse(inputSchema,req.body);
-  if(input.paymentMethod==='cashfree'&&!cashfreeCustomerPaymentsAvailableFor(config,req.user))fail(503,'ONLINE_PAYMENT_UNAVAILABLE','Online payments are temporarily unavailable for this account. Choose cash on delivery or try again later.');
+  if(!cashfreeCustomerPaymentsAvailableFor(config,req.user))fail(503,'ONLINE_PAYMENT_UNAVAILABLE','Online payment is currently unavailable for this account. Please try again later.');
   const address=validateAddress({phone:input.delivery.phone,line1:input.delivery.address,country:input.delivery.country,postalCode:input.delivery.postalCode});
   input.delivery={...input.delivery,phone:address.phone,country:address.country,postalCode:address.postalCode};
   const ids=input.items.map(item=>item.productId);
@@ -66,10 +66,6 @@ export function orderRouter(pool, config={}){
    await connection.execute("INSERT INTO account_orders(id,user_id,order_number,status,currency,total,subtotal,payment_status,payment_method,payment_environment,shipping_address,items,order_channel) VALUES(?,?,?,'pending','INR',?,?,'unpaid',?,?,?,?,?)",[id,req.user.id,number,total,quote.subtotal,input.paymentMethod,paymentEnvironment,JSON.stringify({...input.delivery,recipient:input.delivery.name,line1:input.delivery.address}),JSON.stringify(items),orderChannelFor('website-checkout')]);
    if(quote.couponId){
     await connection.execute('UPDATE account_orders SET discount_amount=?,coupon_code=? WHERE id=?',[quote.discount,quote.couponCode,id]);
-    if(input.paymentMethod==='cash_on_delivery'){
-     await connection.execute('INSERT INTO coupon_redemptions(order_id,coupon_id,user_id,discount_amount) VALUES(?,?,?,?)',[id,quote.couponId,req.user.id,quote.discount]);
-     await connection.execute('UPDATE coupons SET redeemed_count=redeemed_count+1 WHERE id=?',[quote.couponId]);
-    }
    }
    await connection.execute("INSERT INTO order_financial_reconciliations(order_id,history_complete,source,evidence_reference) VALUES(?,TRUE,'WebsiteCheckout',?)",[id,'checkout:'+input.requestId]);
    for(const item of items)await connection.execute('INSERT INTO account_order_items(id,order_id,product_id,product_name,quantity,unit_price) VALUES(?,?,?,?,?,?)',[randomUUID(),id,item.productId,item.name,item.quantity,item.unitPrice]);

@@ -32,7 +32,7 @@ async function ownedOrder(db, orderId, userId, lock = false) {
 }
 
 async function createAttempt(pool, config, provider, orderId, userId, email) {
-  if (!cashfreeEnabled(config, { email })) fail(503, 'ONLINE_PAYMENT_UNAVAILABLE', 'Online payments are temporarily unavailable for this account. Choose cash on delivery or try again later.');
+  if (!cashfreeEnabled(config, { email })) fail(503, 'ONLINE_PAYMENT_UNAVAILABLE', 'Online payment is currently unavailable for this account. Please try again later.');
   const selected = await transaction(pool, async (db) => {
     const order = await ownedOrder(db, orderId, userId, true);
     if (order.currency !== 'INR') fail(422, 'UNSUPPORTED_CURRENCY', 'Cashfree checkout is currently available for INR orders only.');
@@ -154,11 +154,11 @@ export function customerPaymentRouter(pool, config, provider = createCashfreePro
     const enabled = cashfreeEnabled(config, req.user);
     const availabilityReason = cashfreeCustomerPaymentUnavailableReason(config, req.user);
     const messages = {
-      payments_disabled: 'Online payment is currently disabled. Please use cash on delivery.',
-      configuration_incomplete: 'Online payment setup is incomplete. Please use cash on delivery for now.',
+      payments_disabled: 'Online payment is currently disabled. No order can be placed until online checkout is available.',
+      configuration_incomplete: 'Online payment setup is incomplete. No order can be placed until setup is complete.',
       tester_allowlist_empty: 'Cashfree test checkout is not enabled for customer accounts yet.',
       tester_not_allowed: 'Cashfree test checkout is limited to approved tester accounts.',
-      payments_unavailable: 'Online payment is temporarily unavailable. Please use cash on delivery or try again later.',
+      payments_unavailable: 'Online payment is temporarily unavailable. Please try again later.',
     };
     return ok(res, { cashfreeEnabled: enabled, environment: enabled ? config.CASHFREE_ENV : null, currency: 'INR', availabilityReason, message: messages[availabilityReason] || null });
   });
