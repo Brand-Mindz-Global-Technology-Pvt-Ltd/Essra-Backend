@@ -1,13 +1,26 @@
-node_modules/
-.npm-cache/
+# Dependencies and package-manager caches
+**/node_modules/
+**/.npm-cache/
+**/.pnpm-store/
+**/.yarn/cache/
+
+# Local environment files (keep committed examples)
 .env
 .env.*
 !.env.example
 !.env.test.example
 !.env.server-test.example
-coverage/
-dist/
-build/
+
+# Generated output and test artifacts
+**/dist/
+**/build/
+**/coverage/
+**/.nyc_output/
+**/tmp/
+**/temp/
+**/artifacts/
+
+# Logs and local database/backup files
 *.log
 npm-debug.log*
 *.sql.gz
@@ -15,7 +28,7 @@ npm-debug.log*
 *.backup
 *.bak
 *.tmp
-/tmp/
-/artifacts/
+
+# Operating system files
 .DS_Store
 Thumbs.db
