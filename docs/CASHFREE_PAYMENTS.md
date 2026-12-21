@@ -8,7 +8,7 @@ Online checkout is disabled by default (`CASHFREE_ENABLED=false`). Migration 025
 
 For isolated local backend tests, use the ignored file `Essra-Backend/.env.test` (not the existing `.env`, which may contain remote service configuration). Copy `.env.test.example` as the starting point. The guarded `db:test:migrate` and `db:test:status` commands load only `.env.test` and refuse a non-loopback DB host, non-test database name, or non-test `NODE_ENV`. `cashfree:test:auth` also loads only `.env.test` and prints only a generic HTTP result. The frontend's ignored `Essra-Frontend/.env.local` uses the centralized live API URLs in `Essra-Frontend/docs/live-api.md`; no local backend is required for frontend development.
 
-Sandbox mode stores simulation state in separate `cashfree_sandbox_*` tables introduced by migration 025. It does not create `account_orders`, call fulfilment or inventory code, or enter customer financial totals or the production payment ledger. Admin tests remain restricted by the admin allowlist. A separate `CASHFREE_SANDBOX_CHECKOUT_ENABLED=true` flag exposes a clearly labelled test option to signed-in storefront customers; those attempts still use only the sandbox API and separate test tables. Keep both sandbox flags off outside a controlled test window. The admin return URL is `CASHFREE_SANDBOX_RETURN_URL` (`/admin?view=payments`); customer test checkouts use `CASHFREE_RETURN_URL` with a sandbox attempt ID. `CASHFREE_NOTIFY_URL` must point to the backend webhook.
+Customer checkout uses one ordinary flow in both Cashfree environments. Set `CASHFREE_ENV=sandbox` and `CASHFREE_ENABLED=true` to show online payment and create normal customer orders and payment attempts in the existing order and payment tables. Cashfree uses sandbox credentials, so no live funds are collected; a confirmed sandbox success updates the order's payment status for end-to-end testing. Admin-only synthetic tests continue to use the separate `cashfree_sandbox_*` tables. `CASHFREE_RETURN_URL` is the customer return page and `CASHFREE_SANDBOX_RETURN_URL` is reserved for the admin test panel.
 
 Never paste credentials into chat, source files, `.env.example`, terminal commands, or issue logs. Enter them directly in the ignored `.env.test` file. If a credential was placed in a tracked sample or otherwise shared, revoke/rotate it in the Cashfree dashboard before use.
 
@@ -25,7 +25,6 @@ Set the following only in the target environment's secret manager or environment
 | `CASHFREE_NOTIFY_URL` | HTTPS backend webhook URL, for example `https://api.essrafoods.com/api/v1/payments/cashfree/webhook`. |
 | `CASHFREE_SANDBOX_RETURN_URL` | Approved storefront admin URL ending `/admin?view=payments`; required for restricted sandbox testing. |
 | `CASHFREE_SANDBOX_TESTING_ENABLED` | Explicitly enables admin sandbox testing when sandbox credentials and the administrator allowlist are configured. |
-| `CASHFREE_SANDBOX_CHECKOUT_ENABLED` | Optional storefront test checkout. It is available to signed-in customers only while the sandbox prerequisites and `CASHFREE_ENV=sandbox` hold. It never creates real customer orders or fulfillment. |
 | `CASHFREE_REFUNDS_ENABLED` | Must remain `false`; refund route is fail-closed pending a separately approved refund workflow. |
 
 Full backend Cashfree environment reference (secrets belong only in Hostinger's protected backend Environment variables screen):
@@ -42,7 +41,6 @@ Full backend Cashfree environment reference (secrets belong only in Hostinger's 
 | `CASHFREE_SANDBOX_RETURN_URL` | Required for restricted mode: `https://essrafoods.com/admin?view=payments`. |
 | `CASHFREE_ENABLED` | Keep `false`; this is the public customer online-payment switch. |
 | `CASHFREE_SANDBOX_TESTING_ENABLED` | `true` only for the limited test window after migration and rotation. Defaults `false`. |
-| `CASHFREE_SANDBOX_CHECKOUT_ENABLED` | `true` only when storefront customer test attempts are needed; defaults `false` and is ineffective outside sandbox mode. |
 | `CASHFREE_SANDBOX_TESTER_ADMINS` | Comma-separated exact admin email allowlist; required for restricted mode and must not be empty. |
 | `CASHFREE_REFUNDS_ENABLED` | Keep `false`; defaults `false`, and refund execution remains fail-closed. |
 | `CASHFREE_SANDBOX_TEST_CUSTOMER_NAME` | Optional synthetic name; default `ESSRA Sandbox Tester`. |
@@ -86,11 +84,11 @@ Refund execution is disabled. A future refund workflow must use explicit admin a
 2. Rehearse migration `025_cashfree_payments.sql` against a recent production-like copy using the same MySQL/MariaDB major version. Check table/index/FK creation and read-only finance summaries.
 3. Deploy only the backend/frontend code with Cashfree disabled. Verify readiness, auth, COD checkout, account summaries, admin orders and migration status.
 4. Apply migration 025 through the approved migration runner, then verify `db:status` reports it applied and inspect the three new table definitions. Do not run destructive DDL or edit migration history manually.
-5. Configure rotated Cashfree sandbox credentials and dashboard return/webhook URLs. Keep `CASHFREE_ENABLED=false`; enable `CASHFREE_SANDBOX_TESTING_ENABLED` and list the administrator allowlist. To test storefront checkout, separately enable `CASHFREE_SANDBOX_CHECKOUT_ENABLED`; signed-in customer attempts remain test-only and isolated from real orders and fulfillment. Verify signature delivery, timeouts, duplicate webhooks, failed/pending/success/late payment scenarios, currency/amount mismatch handling, refunds disabled, admin access, and return status.
+5. Configure rotated Cashfree sandbox credentials and dashboard return/webhook URLs. Set `CASHFREE_ENV=sandbox` and `CASHFREE_ENABLED=true` to exercise the ordinary customer order/payment flow. Orders will appear in customer and admin order history; successful sandbox payments will update payment status but do not represent real collected funds. Keep `CASHFREE_REFUNDS_ENABLED=false`. Verify signature delivery, timeouts, duplicate webhooks, failed/pending/success/late payment scenarios, currency/amount mismatch handling, admin access, and return status.
 6. Obtain merchant certification and an explicit go-live approval. Only then configure production credentials/dashboard and enable `CASHFREE_ENABLED=true` in a controlled release.
 7. Monitor provider/API error rates, pending attempts, webhook retries, reconciliation review counts, and order fulfillment. Do not log credentials, payment session IDs, card/bank data, or raw webhook bodies.
 
-For rollback, set `CASHFREE_SANDBOX_CHECKOUT_ENABLED=false` to hide storefront test checkout, or `CASHFREE_ENABLED=false` to hide production checkout, then deploy the previous application while keeping the additive ledger tables. Do not drop payment tables while they contain attempts or transactions. Reconcile all in-flight payments with Cashfree before any later schema cleanup.
+For rollback, set `CASHFREE_ENABLED=false` to hide online checkout, then deploy the previous application while keeping the additive ledger tables. Do not drop payment tables while they contain attempts or transactions. Reconcile all in-flight payments with Cashfree before any later schema cleanup.
 
 ## Local verification completed/required
 

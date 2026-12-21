@@ -64,8 +64,10 @@ export function orderRouter(pool, config={}){
    await connection.execute("INSERT INTO account_orders(id,user_id,order_number,status,currency,total,subtotal,payment_status,payment_method,shipping_address,items,order_channel) VALUES(?,?,?,'pending','INR',?,?,'unpaid',?,?,?,?)",[id,req.user.id,number,total,quote.subtotal,input.paymentMethod,JSON.stringify({...input.delivery,recipient:input.delivery.name,line1:input.delivery.address}),JSON.stringify(items),orderChannelFor('website-checkout')]);
    if(quote.couponId){
     await connection.execute('UPDATE account_orders SET discount_amount=?,coupon_code=? WHERE id=?',[quote.discount,quote.couponCode,id]);
-    await connection.execute('INSERT INTO coupon_redemptions(order_id,coupon_id,user_id,discount_amount) VALUES(?,?,?,?)',[id,quote.couponId,req.user.id,quote.discount]);
-    await connection.execute('UPDATE coupons SET redeemed_count=redeemed_count+1 WHERE id=?',[quote.couponId]);
+    if(input.paymentMethod==='cash_on_delivery'){
+     await connection.execute('INSERT INTO coupon_redemptions(order_id,coupon_id,user_id,discount_amount) VALUES(?,?,?,?)',[id,quote.couponId,req.user.id,quote.discount]);
+     await connection.execute('UPDATE coupons SET redeemed_count=redeemed_count+1 WHERE id=?',[quote.couponId]);
+    }
    }
    await connection.execute("INSERT INTO order_financial_reconciliations(order_id,history_complete,source,evidence_reference) VALUES(?,TRUE,'WebsiteCheckout',?)",[id,'checkout:'+input.requestId]);
    for(const item of items)await connection.execute('INSERT INTO account_order_items(id,order_id,product_id,product_name,quantity,unit_price) VALUES(?,?,?,?,?,?)',[randomUUID(),id,item.productId,item.name,item.quantity,item.unitPrice]);
