@@ -122,3 +122,12 @@ export function cashfreeCustomerPaymentsAvailableFor(config, user) {
   return config.CASHFREE_ENV === 'production' ||
     (config.cashfreeSandboxTesterEmails || []).includes(String(user?.email || '').trim().toLowerCase());
 }
+
+export function cashfreeCustomerPaymentUnavailableReason(config, user) {
+  if (cashfreeCustomerPaymentsAvailableFor(config, user)) return null;
+  if (config.CASHFREE_ENABLED !== 'true') return 'payments_disabled';
+  if (!config.cashfreeConfigured) return 'configuration_incomplete';
+  if (config.CASHFREE_ENV === 'sandbox' && !config.cashfreeSandboxTesterEmails?.length) return 'tester_allowlist_empty';
+  if (config.CASHFREE_ENV === 'sandbox') return 'tester_not_allowed';
+  return 'payments_unavailable';
+}

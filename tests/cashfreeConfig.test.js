@@ -1,6 +1,6 @@
 ﻿import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cashfreeCustomerPaymentsAvailableFor, loadConfig } from '../src/config.js';
+import { cashfreeCustomerPaymentUnavailableReason, cashfreeCustomerPaymentsAvailableFor, loadConfig } from '../src/config.js';
 
 const common = {
   NODE_ENV: 'production',
@@ -35,4 +35,12 @@ test('production checkout uses the same customer payment flow for every signed-i
 test('customer checkout remains disabled unless its single enable flag and credentials are present', () => {
   assert.equal(loadConfig({ ...common, CASHFREE_ENABLED: 'false' }).cashfreeCustomerPaymentsAvailable, false);
   assert.equal(loadConfig({ ...common, CASHFREE_CLIENT_SECRET: '' }).cashfreeCustomerPaymentsAvailable, false);
+});
+
+test('checkout availability returns a safe reason without exposing configuration values', () => {
+  assert.equal(cashfreeCustomerPaymentUnavailableReason(loadConfig({ ...common, CASHFREE_ENABLED: 'false' }), { email: 'tester@essrafoods.com' }), 'payments_disabled');
+  assert.equal(cashfreeCustomerPaymentUnavailableReason(loadConfig({ ...common, CASHFREE_CLIENT_SECRET: '' }), { email: 'tester@essrafoods.com' }), 'configuration_incomplete');
+  assert.equal(cashfreeCustomerPaymentUnavailableReason(loadConfig({ ...common, CASHFREE_SANDBOX_TESTER_EMAILS: '' }), { email: 'tester@essrafoods.com' }), 'tester_allowlist_empty');
+  assert.equal(cashfreeCustomerPaymentUnavailableReason(loadConfig(common), { email: 'other@essrafoods.com' }), 'tester_not_allowed');
+  assert.equal(cashfreeCustomerPaymentUnavailableReason(loadConfig(common), { email: 'tester@essrafoods.com' }), null);
 });

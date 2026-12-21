@@ -6,7 +6,7 @@ import { parse, ok, fail } from '../http.js';
 import { transaction } from '../db.js';
 import { minorUnits } from '../financialAmounts.js';
 import { createCashfreeProvider } from '../cashfreeProvider.js';
-import { cashfreeCustomerPaymentsAvailableFor } from '../config.js';
+import { cashfreeCustomerPaymentUnavailableReason, cashfreeCustomerPaymentsAvailableFor } from '../config.js';
 
 const uuid = z.string().uuid();
 const amountCents = (value) => {
@@ -152,10 +152,15 @@ export function customerPaymentRouter(pool, config, provider = createCashfreePro
   const limiter = rateLimit({ windowMs: 60_000, limit: 12, standardHeaders: 'draft-8', legacyHeaders: false, keyGenerator: (req) => req.user.id });
   router.get('/config', (req, res) => {
     const enabled = cashfreeEnabled(config, req.user);
-    const message = enabled ? null : config.CASHFREE_ENV === 'sandbox' && config.cashfreeCustomerPaymentsAvailable
-      ? 'Cashfree test checkout is limited to approved tester accounts.'
-      : 'Online payment is temporarily unavailable. Please use cash on delivery or try again later.';
-    return ok(res, { cashfreeEnabled: enabled, environment: enabled ? config.CASHFREE_ENV : null, currency: 'INR', message });
+    const availabilityReason = cashfreeCustomerPaymentUnavailableReason(config, req.user);
+    const messages = {
+      payments_disabled: 'Online payment is currently disabled. Please use cash on delivery.',
+      configuration_incomplete: 'Online payment setup is incomplete. Please use cash on delivery for now.',
+      tester_allowlist_empty: 'Cashfree test checkout is not enabled for customer accounts yet.',
+      tester_not_allowed: 'Cashfree test checkout is limited to approved tester accounts.',
+      payments_unavailable: 'Online payment is temporarily unavailable. Please use cash on delivery or try again later.',
+    };
+    return ok(res, { cashfreeEnabled: enabled, environment: enabled ? config.CASHFREE_ENV : null, currency: 'INR', availabilityReason, message: messages[availabilityReason] || null });
   });
   router.post('/cashfree/create-order', limiter, async (req, res) => {
     const { orderId } = parse(z.object({ orderId: uuid }).strict(), req.body);
