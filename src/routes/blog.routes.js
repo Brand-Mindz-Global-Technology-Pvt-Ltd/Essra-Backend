@@ -12,7 +12,9 @@ const contentSchema = z.object({
   preparation: z.object({ heading: z.string().trim().min(1).max(180), introduction: z.string().trim().max(2000).default(''), steps: z.array(textRow).max(30) }).strict().nullable().default(null),
   comparison: z.object({ heading: z.string().trim().min(1).max(180), introduction: z.string().trim().max(2000).default(''), columns: z.array(z.string().trim().min(1).max(120)).length(3), rows: z.array(z.array(z.string().trim().max(500)).length(3)).max(30) }).strict().nullable().default(null),
   closing: z.object({ tipsHeading: z.string().trim().max(180).default(''), tips: z.array(textRow).max(30).default([]), modernHeading: z.string().trim().max(180).default(''), modernHighlight: z.string().trim().max(120).default(''), modernText: z.string().trim().max(5000).default(''), finalHeading: z.string().trim().max(180).default(''), finalText: z.string().trim().max(5000).default('') }).strict().nullable().default(null),
+  faqHeading: z.string().trim().max(180).default('Frequently Asked Questions'),
   faq: z.array(z.object({ question: z.string().trim().min(1).max(500), answer: z.string().trim().min(1).max(5000) }).strict()).max(50).default([]),
+  referencesHeading: z.string().trim().max(180).default('References'),
   references: z.array(z.object({ label: z.string().trim().min(1).max(300), url: z.string().url().max(2000).refine(value => { try { return new URL(value).protocol === 'https:'; } catch { return false; } }, 'Reference links must use HTTPS.') }).strict()).max(50).default([]),
 }).strict();
 export const blogPostInput = z.object({
