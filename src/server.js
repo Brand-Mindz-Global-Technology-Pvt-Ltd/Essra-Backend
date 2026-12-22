@@ -4,11 +4,15 @@ import { createApp } from "./app.js";
 
 const config = loadConfig(process.env, { allowUnconfiguredDatabase: true });
 const pool = createDatabase(config);
-if (config.cashfreeConfigurationError)
+if (config.cashfreeConfigurationError || config.cashfreeMissingSettings.length)
   console.error(JSON.stringify({
     level: "error",
-    event: "cashfree_configuration_invalid",
-    code: config.cashfreeConfigurationError,
+    event: config.cashfreeConfigurationError
+      ? "cashfree_configuration_invalid"
+      : "cashfree_configuration_incomplete",
+    ...(config.cashfreeConfigurationError
+      ? { code: config.cashfreeConfigurationError }
+      : { missing: config.cashfreeMissingSettings }),
     onlinePayments: "disabled",
   }));
 if (!config.databaseConfigured)

@@ -110,11 +110,16 @@ export function loadConfig(
   }
   // Cashfree is optional. Bad payment settings disable hosted checkout without
   // preventing unrelated storefront and admin API routes from starting.
+  const cashfreeMissingSettings = [
+    ["CASHFREE_CLIENT_ID", config.CASHFREE_CLIENT_ID],
+    ["CASHFREE_CLIENT_SECRET", config.CASHFREE_CLIENT_SECRET],
+    ["CASHFREE_RETURN_URL", config.CASHFREE_RETURN_URL],
+    ["CASHFREE_NOTIFY_URL", config.CASHFREE_NOTIFY_URL],
+  ].filter(([, value]) => !value).map(([name]) => name);
   config.cashfreeConfigurationError = cashfreeConfigurationError;
+  config.cashfreeMissingSettings = cashfreeMissingSettings;
   config.cashfreeConfigured = Boolean(
-    !cashfreeConfigurationError && config.CASHFREE_CLIENT_ID &&
-    config.CASHFREE_CLIENT_SECRET && config.CASHFREE_RETURN_URL &&
-    config.CASHFREE_NOTIFY_URL,
+    !cashfreeConfigurationError && cashfreeMissingSettings.length === 0,
   );
   config.cashfreeCustomerPaymentsAvailable = Boolean(
     config.CASHFREE_ENABLED === "true" && config.cashfreeConfigured,
