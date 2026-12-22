@@ -13,6 +13,7 @@ const amountCents = (value) => {
   try { return minorUnits(String(value)); } catch { return -1n; }
 };
 const cashfreeEnabled = cashfreeCustomerPaymentsAvailableFor;
+const checkoutPaymentModes = Object.freeze({ upi: 'upi', netbanking: 'nb', wallets: 'app' });
 const safeReason = (value) => String(value || '').replace(/[^a-zA-Z0-9 _.-]/g, '').slice(0, 180) || 'Payment not completed';
 // Cashfree's dashboard connectivity probe is a non-payment WEBHOOK envelope.
 // Acknowledge only its documented/reported sentinel payload; never infer a
@@ -31,8 +32,9 @@ async function ownedOrder(db, orderId, userId, lock = false) {
   return rows[0];
 }
 
-async function createAttempt(pool, config, provider, orderId, user) {
+async function createAttempt(pool, config, provider, orderId, user, checkoutMode = null) {
   const userId = user?.id;
+  const providerPaymentMode = checkoutMode ? checkoutPaymentModes[checkoutMode] : null;
   if (!cashfreeEnabled(config, user)) fail(503, 'ONLINE_PAYMENT_UNAVAILABLE', 'Online payment is currently unavailable for this account. Please try again later.');
   const selected = await transaction(pool, async (db) => {
     const order = await ownedOrder(db, orderId, userId, true);
@@ -47,12 +49,13 @@ async function createAttempt(pool, config, provider, orderId, user) {
       if (current.status === 'Unknown' || current.status === 'Creating') fail(409, 'PAYMENT_RECONCILIATION_PENDING', 'Payment setup is being checked. Please wait before trying again.');
       if (current.status === 'Pending') {
         if (current.session_expires_at && new Date(current.session_expires_at).getTime() <= Date.now()) fail(409, 'PAYMENT_RECONCILIATION_PENDING', 'The previous payment session expired. Check its status before retrying.');
+        if (providerPaymentMode && current.payment_method !== providerPaymentMode) fail(409, 'PAYMENT_METHOD_LOCKED', 'A payment session already exists for this order. Complete or check that session before choosing another payment method.');
         return { order, attempt: current, reused: true };
       }
     }
     const [[number]] = await db.execute('SELECT COALESCE(MAX(attempt_number),0)+1 nextAttempt FROM cashfree_payment_attempts WHERE order_id=?', [orderId]);
     const id = randomUUID(), providerOrderId = `essra_${randomUUID().replaceAll('-', '')}`, idempotencyKey = randomUUID();
-    await db.execute("INSERT INTO cashfree_payment_attempts(id,order_id,provider_order_id,idempotency_key,attempt_number,amount,currency,payment_environment,status) VALUES(?,?,?,?,?,?,?,?, 'Creating')", [id, orderId, providerOrderId, idempotencyKey, number.nextAttempt, order.total, order.currency, order.payment_environment]);
+    await db.execute("INSERT INTO cashfree_payment_attempts(id,order_id,provider_order_id,idempotency_key,attempt_number,amount,currency,payment_environment,status,payment_method) VALUES(?,?,?,?,?,?,?,?, 'Creating',?)", [id, orderId, providerOrderId, idempotencyKey, number.nextAttempt, order.total, order.currency, order.payment_environment, providerPaymentMode]);
     if (['failed','cancelled'].includes(String(order.payment_status).toLowerCase())) await db.execute("UPDATE account_orders SET payment_status='unpaid' WHERE id=? AND user_id=?", [orderId, userId]);
     return { order, attempt: { id, order_id: orderId, provider_order_id: providerOrderId, idempotency_key: idempotencyKey, amount: order.total, currency: order.currency }, reused: false };
   });
@@ -73,7 +76,11 @@ async function createAttempt(pool, config, provider, orderId, user) {
         customer_email: String(address.email || '').slice(0, 254),
         customer_phone: String(address.phone || '').replace(/[^+\d]/g, '').slice(0, 16),
       },
-      order_meta: { return_url: returnUrl.toString(), notify_url: config.CASHFREE_NOTIFY_URL },
+      order_meta: {
+        return_url: returnUrl.toString(),
+        notify_url: config.CASHFREE_NOTIFY_URL,
+        ...(providerPaymentMode ? { payment_methods: providerPaymentMode } : {}),
+      },
       order_note: `ESSRA order ${selected.order.order_number}`.slice(0, 250),
     }, selected.attempt.idempotency_key);
     if (!response?.payment_session_id || response?.order_id !== selected.attempt.provider_order_id) throw new Error('Invalid Cashfree response');
@@ -162,8 +169,8 @@ export function customerPaymentRouter(pool, config, provider = createCashfreePro
     return ok(res, { cashfreeEnabled: enabled, environment: enabled ? config.CASHFREE_ENV : null, currency: 'INR', availabilityReason, message: messages[availabilityReason] || null });
   });
   router.post('/cashfree/create-order', limiter, async (req, res) => {
-    const { orderId } = parse(z.object({ orderId: uuid }).strict(), req.body);
-    return ok(res, await createAttempt(pool, config, provider, orderId, req.user), 201);
+    const { orderId, paymentMode } = parse(z.object({ orderId: uuid, paymentMode: z.enum(['upi', 'netbanking', 'wallets']).default('upi') }).strict(), req.body);
+    return ok(res, await createAttempt(pool, config, provider, orderId, req.user, paymentMode), 201);
   });
   router.post('/cashfree/verify', limiter, async (req, res) => {
     const { orderId } = parse(z.object({ orderId: uuid }).strict(), req.body);

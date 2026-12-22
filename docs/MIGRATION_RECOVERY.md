@@ -66,6 +66,70 @@ columns/indexes/foreign keys, reconciles the original checksum and runs 015.
 It verifies preserved IDs/phone data, full schema readiness and safe subsequent
 skipping. No original migration file or checksum is changed.
 
+## Recovery for 028_order_billing_address.sql
+
+This migration contains one `ALTER TABLE` statement. If it fails with `Duplicate
+column name 'billing_address'`, the column exists but the migration ledger may not
+record it. Do not retry or drop the column. First inspect the live schema and both
+ledgers in the same database selected by the backend `.env`:
+
+```sql
+SHOW CREATE TABLE account_orders;
+
+SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE, COLUMN_TYPE, IS_NULLABLE,
+       COLUMN_DEFAULT, ORDINAL_POSITION
+FROM information_schema.COLUMNS
+WHERE TABLE_SCHEMA = DATABASE()
+  AND TABLE_NAME = 'account_orders'
+  AND COLUMN_NAME IN ('shipping_address', 'billing_address')
+ORDER BY ORDINAL_POSITION;
+
+SELECT name, checksum FROM schema_migration_attempts
+WHERE name = '028_order_billing_address.sql';
+
+SELECT name, checksum FROM schema_migrations
+WHERE name = '028_order_billing_address.sql';
+```
+
+Only if `billing_address` is nullable JSON (on MariaDB, the JSON alias may be
+reported as `LONGTEXT` but `SHOW CREATE TABLE` must show its JSON validation
+constraint), is positioned after `shipping_address`, the attempt row exists with
+the checksum below, and the migration ledger row does not, reconcile the
+already-completed DDL. The checksum is for this migration file after the runner's
+newline normalization; if the attempt checksum differs, stop. This does not rerun
+or alter DDL:
+
+```text
+1ffb84eecc01ff9795a56ebf80637879cdb987cccd413193c6932582c456115b
+```
+
+```sql
+START TRANSACTION;
+
+INSERT INTO schema_migrations (name, checksum)
+SELECT a.name, a.checksum
+FROM schema_migration_attempts AS a
+WHERE a.name = '028_order_billing_address.sql'
+  AND a.checksum = '1ffb84eecc01ff9795a56ebf80637879cdb987cccd413193c6932582c456115b'
+  AND NOT EXISTS (
+    SELECT 1 FROM schema_migrations AS m WHERE m.name = a.name
+  );
+
+DELETE FROM schema_migration_attempts
+WHERE name = '028_order_billing_address.sql'
+  AND EXISTS (
+    SELECT 1 FROM schema_migrations AS m
+    WHERE m.name = '028_order_billing_address.sql'
+      AND m.checksum = schema_migration_attempts.checksum
+  );
+
+COMMIT;
+```
+
+Then run `npm run db:status`. It must report 028 as applied with no pending
+migrations. If the structure, attempt row, checksum, or ledger differs from the
+conditions above, stop and investigate; do not run the reconciliation SQL.
+
 Run all DB suites with `node scripts/test-local-integration.js` while the dedicated
 disposable MariaDB is listening on `127.0.0.1:33317`. This runner never loads `.env`,
 overrides DB settings to loopback and drops only its own named test database.
