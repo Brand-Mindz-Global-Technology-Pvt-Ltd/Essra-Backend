@@ -108,6 +108,9 @@ export function loadConfig(
     const local = ["localhost", "127.0.0.1"].includes(url.hostname);
     if (!(["https:"].includes(url.protocol) || (!config.production && local && url.protocol === "http:")) || url.username || url.password)
       throw new Error(`Invalid configuration: ${key}`);
+    if (key === "CASHFREE_RETURN_URL" &&
+        (url.pathname !== "/payments/return" || url.search || url.hash || !config.origins.includes(url.origin)))
+      throw new Error("CASHFREE_RETURN_URL must be the /payments/return page on an allowed storefront origin");
   }
   return Object.freeze(config);
 }
