@@ -154,7 +154,7 @@ export function accountRouter(pool, authenticate, config={}, sms) {
   });
   router.get("/orders/:id", async (req,res) => {
     const id = parse(idSchema,req.params.id);
-    const [rows] = await pool.execute("SELECT id,order_channel,order_number,status,currency,total,subtotal,shipping_amount,tax_amount,discount_amount,coupon_code,payment_status,payment_method,payment_environment,shipping_address,tracking_number,shipped_at,delivered_at,created_at,updated_at,items FROM account_orders WHERE id=? AND user_id=? AND LOWER(status)<>'test' AND COALESCE(payment_environment,'production')<>'sandbox' AND LOWER(COALESCE(payment_status,''))<>'test_paid'",[id,req.user.id]);
+    const [rows] = await pool.execute("SELECT id,order_channel,order_number,status,currency,total,subtotal,shipping_amount,tax_amount,discount_amount,coupon_code,payment_status,payment_method,payment_environment,shipping_address,billing_address,tracking_number,shipped_at,delivered_at,created_at,updated_at,items FROM account_orders WHERE id=? AND user_id=? AND LOWER(status)<>'test' AND COALESCE(payment_environment,'production')<>'sandbox' AND LOWER(COALESCE(payment_status,''))<>'test_paid'",[id,req.user.id]);
     const row = rows[0];
     if(!row) fail(404,"NOT_FOUND","Order not found.");
     const [items] = await pool.execute("SELECT id,product_id,product_name,sku,quantity,unit_price,line_total FROM account_order_items WHERE order_id=? ORDER BY id",[id]);
@@ -164,6 +164,8 @@ export function accountRouter(pool, authenticate, config={}, sms) {
       subtotal:row.subtotal,shipping:row.shipping_amount,tax:row.tax_amount,discount:row.discount_amount,
       paymentStatus:row.payment_status,paymentMethod:row.payment_method,
       shippingAddress:typeof row.shipping_address === "string"?JSON.parse(row.shipping_address):row.shipping_address,
+      billingAddress:typeof row.billing_address === "string"?JSON.parse(row.billing_address):row.billing_address,
+      billingSameAsShipping:!row.billing_address,
       trackingNumber:row.tracking_number,shippedAt:row.shipped_at,deliveredAt:row.delivered_at,
       createdAt:row.created_at,updatedAt:row.updated_at,
       items:items.length?items.map(item=>({id:item.id,productId:item.product_id,name:item.product_name,sku:item.sku,quantity:item.quantity,unitPrice:item.unit_price,lineTotal:item.line_total})):Array.isArray(legacyItems)?legacyItems:[],

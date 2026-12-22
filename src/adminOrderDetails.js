@@ -5,7 +5,7 @@ import { fail } from "./http.js";
 // customer predicate is enforced in SQL, never only by the browser.
 export async function adminOrderDetails(pool, id, customerId) {
   const [rows] = await pool.execute(
-    `SELECT o.id,o.order_channel,o.order_number,o.status,o.currency,o.total,o.subtotal,o.shipping_amount,o.tax_amount,o.discount_amount,o.coupon_code,o.payment_status,o.payment_method,o.payment_environment,o.shipping_address,o.items,o.tracking_number,o.shipped_at,o.delivered_at,o.updated_at,o.created_at,u.name customer,u.email,u.phone FROM account_orders o JOIN users u ON u.id=o.user_id WHERE o.id=? AND COALESCE(o.payment_environment,'production')<>'sandbox' AND LOWER(COALESCE(o.payment_status,''))<>'test_paid'${customerId ? " AND o.user_id=? AND LOWER(o.status)<>'test'" : ""}`,
+    `SELECT o.id,o.order_channel,o.order_number,o.status,o.currency,o.total,o.subtotal,o.shipping_amount,o.tax_amount,o.discount_amount,o.coupon_code,o.payment_status,o.payment_method,o.payment_environment,o.shipping_address,o.billing_address,o.items,o.tracking_number,o.shipped_at,o.delivered_at,o.updated_at,o.created_at,u.name customer,u.email,u.phone FROM account_orders o JOIN users u ON u.id=o.user_id WHERE o.id=? AND COALESCE(o.payment_environment,'production')<>'sandbox' AND LOWER(COALESCE(o.payment_status,''))<>'test_paid'${customerId ? " AND o.user_id=? AND LOWER(o.status)<>'test'" : ""}`,
     [id, ...(customerId ? [customerId] : [])],
   );
   if (!rows.length) fail(404, "NOT_FOUND", "Order not found.");
@@ -42,6 +42,11 @@ export async function adminOrderDetails(pool, id, customerId) {
       typeof row.shipping_address === "string"
         ? JSON.parse(row.shipping_address)
         : row.shipping_address,
+    billingAddress:
+      typeof row.billing_address === "string"
+        ? JSON.parse(row.billing_address)
+        : row.billing_address,
+    billingSameAsShipping: !row.billing_address,
     phone: row.phone,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
