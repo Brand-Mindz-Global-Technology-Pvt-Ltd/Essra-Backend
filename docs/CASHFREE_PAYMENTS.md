@@ -26,6 +26,15 @@ Set these in Hostinger's protected backend environment only. Keep `.env.example`
 | `CASHFREE_NOTIFY_URL` | `https://api.essrafoods.com/api/v1/payments/cashfree/webhook` |
 | `CASHFREE_REFUNDS_ENABLED` | `false` |
 
+`CASHFREE_RETURN_URL` must be exactly the `/payments/return` route on an origin
+listed in `CORS_ORIGINS`; for the primary storefront use
+`https://essrafoods.com/payments/return`. Do not include a query string or
+fragment. If this optional payment configuration is invalid, online checkout
+fails closed and the API logs only an allowlisted error code. Other storefront
+and admin API routes remain available. After editing the Hostinger environment,
+restart the Node app and verify `/health/live`, `/health/ready`, and the customer
+payment configuration endpoint before enabling checkout.
+
 The production backend uses `https://api.cashfree.com/pg`. No frontend rebuild is needed for production credentials. Follow Cashfree's hosted checkout flow: create the order server-side, use the returned payment session ID with Cashfree JS SDK v3, then verify through the server-side order/payments APIs. The configured API version is `2025-01-01`.
 
 ## Database release safety

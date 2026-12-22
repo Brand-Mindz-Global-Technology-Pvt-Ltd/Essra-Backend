@@ -4,6 +4,13 @@ import { createApp } from "./app.js";
 
 const config = loadConfig(process.env, { allowUnconfiguredDatabase: true });
 const pool = createDatabase(config);
+if (config.cashfreeConfigurationError)
+  console.error(JSON.stringify({
+    level: "error",
+    event: "cashfree_configuration_invalid",
+    code: config.cashfreeConfigurationError,
+    onlinePayments: "disabled",
+  }));
 if (!config.databaseConfigured)
   console.warn(
     "MySQL is not configured. API is live; account endpoints return 503 until .env is configured and the API restarted.",

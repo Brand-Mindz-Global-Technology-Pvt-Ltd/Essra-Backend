@@ -32,6 +32,13 @@ Git. Preserve existing secrets, especially OTP_SECRET; do not regenerate them on
 each deploy. Use the database host and TLS settings appropriate to your database.
 Set TRUST_PROXY_HOPS only to the verified number of trusted proxies.
 
+For production Cashfree, set `CASHFREE_RETURN_URL` exactly to
+`https://essrafoods.com/payments/return` and include `https://essrafoods.com` in
+`CORS_ORIGINS` (the sample above includes it). Do not add a query string or
+fragment to the configured return URL. A malformed optional Cashfree URL disables
+online checkout and emits a sanitized `cashfree_configuration_invalid` log; it
+must not take the storefront API offline.
+
 Save the variables and redeploy the updated backend. Check Runtime logs for
 `ESSRA API listening on 0.0.0.0:3000` (or the platform-assigned port).
 

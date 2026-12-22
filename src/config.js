@@ -92,26 +92,33 @@ export function loadConfig(
   config.cashfreeBaseUrl = config.CASHFREE_ENV === "production"
     ? "https://api.cashfree.com/pg"
     : "https://sandbox.cashfree.com/pg";
-  config.cashfreeConfigured = Boolean(
-    config.CASHFREE_CLIENT_ID && config.CASHFREE_CLIENT_SECRET &&
-    config.CASHFREE_RETURN_URL && config.CASHFREE_NOTIFY_URL,
-  );
-  config.cashfreeCustomerPaymentsAvailable = Boolean(
-    config.CASHFREE_ENABLED === "true" &&
-    config.cashfreeConfigured,
-  );
+  let cashfreeConfigurationError;
   for (const key of ["CASHFREE_RETURN_URL", "CASHFREE_NOTIFY_URL"]) {
     const value = config[key];
     if (!value) continue;
     let url;
-    try { url = new URL(value); } catch { throw new Error(`Invalid configuration: ${key}`); }
+    try { url = new URL(value); } catch {
+      cashfreeConfigurationError ??= `invalid_${key.toLowerCase()}`;
+      continue;
+    }
     const local = ["localhost", "127.0.0.1"].includes(url.hostname);
     if (!(["https:"].includes(url.protocol) || (!config.production && local && url.protocol === "http:")) || url.username || url.password)
-      throw new Error(`Invalid configuration: ${key}`);
+      cashfreeConfigurationError ??= `invalid_${key.toLowerCase()}`;
     if (key === "CASHFREE_RETURN_URL" &&
         (url.pathname !== "/payments/return" || url.search || url.hash || !config.origins.includes(url.origin)))
-      throw new Error("CASHFREE_RETURN_URL must be the /payments/return page on an allowed storefront origin");
+      cashfreeConfigurationError ??= "invalid_cashfree_return_url";
   }
+  // Cashfree is optional. Bad payment settings disable hosted checkout without
+  // preventing unrelated storefront and admin API routes from starting.
+  config.cashfreeConfigurationError = cashfreeConfigurationError;
+  config.cashfreeConfigured = Boolean(
+    !cashfreeConfigurationError && config.CASHFREE_CLIENT_ID &&
+    config.CASHFREE_CLIENT_SECRET && config.CASHFREE_RETURN_URL &&
+    config.CASHFREE_NOTIFY_URL,
+  );
+  config.cashfreeCustomerPaymentsAvailable = Boolean(
+    config.CASHFREE_ENABLED === "true" && config.cashfreeConfigured,
+  );
   return Object.freeze(config);
 }
 
