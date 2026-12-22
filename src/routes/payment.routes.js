@@ -171,7 +171,7 @@ export function customerPaymentRouter(pool, config, provider = createCashfreePro
   });
   router.get('/orders/:orderId/status', async (req, res) => {
     const orderId = parse(uuid, req.params.orderId);
-    const [rows] = await pool.execute('SELECT o.id,o.order_number,o.payment_status,o.payment_environment,o.status,o.payment_method,a.status attempt_status,a.reconciliation_status FROM account_orders o LEFT JOIN cashfree_payment_attempts a ON a.id=(SELECT a2.id FROM cashfree_payment_attempts a2 WHERE a2.order_id=o.id ORDER BY a2.attempt_number DESC LIMIT 1) WHERE o.id=? AND o.user_id=?', [orderId, req.user.id]);
+    const [rows] = await pool.execute("SELECT o.id,o.order_number,o.payment_status,o.payment_environment,o.status,o.payment_method,a.status attempt_status,a.reconciliation_status FROM account_orders o LEFT JOIN cashfree_payment_attempts a ON a.id=(SELECT a2.id FROM cashfree_payment_attempts a2 WHERE a2.order_id=o.id ORDER BY a2.attempt_number DESC LIMIT 1) WHERE o.id=? AND o.user_id=? AND COALESCE(o.payment_environment,'production')<>'sandbox' AND LOWER(COALESCE(o.payment_status,''))<>'test_paid'", [orderId, req.user.id]);
     if (!rows.length) fail(404, 'ORDER_NOT_FOUND', 'Order not found.');
     return ok(res, { orderId, orderNumber: rows[0].order_number, paymentStatus: rows[0].payment_status, paymentEnvironment: rows[0].payment_environment, testPayment: rows[0].payment_environment === 'sandbox', orderStatus: rows[0].status, attemptStatus: rows[0].attempt_status || null, reconciliationStatus: rows[0].reconciliation_status || 'Clear' });
   });
@@ -230,7 +230,7 @@ export function adminPaymentRouter(pool, config, provider = createCashfreeProvid
   const paging = z.object({ page: z.coerce.number().int().min(1).max(100000).default(1), pageSize: z.coerce.number().int().min(1).max(100).default(20), search: z.string().trim().max(100).default(''), status: z.string().trim().max(20).default('') });
   router.get('/', async (req, res) => {
     const { page, pageSize, search, status } = parse(paging, req.query);
-    const where = [], values = [];
+    const where = ["a.payment_environment<>'sandbox'"], values = [];
     if (search) { where.push('(LOCATE(?,o.order_number)>0 OR LOCATE(?,u.name)>0 OR LOCATE(?,u.email)>0 OR LOCATE(?,a.provider_order_id)>0)'); values.push(search, search, search, search); }
     if (status) { where.push('a.status=?'); values.push(status); }
     const clause = where.length ? ` WHERE ${where.join(' AND ')}` : '';
@@ -247,14 +247,14 @@ export function adminPaymentRouter(pool, config, provider = createCashfreeProvid
   });
   router.get('/:paymentId', async (req, res) => {
     const id = parse(uuid, req.params.paymentId);
-    const [rows] = await pool.execute('SELECT a.*,o.order_number,u.name customer_name,u.email customer_email FROM cashfree_payment_attempts a JOIN account_orders o ON o.id=a.order_id JOIN users u ON u.id=o.user_id WHERE a.id=?', [id]);
+    const [rows] = await pool.execute("SELECT a.*,o.order_number,u.name customer_name,u.email customer_email FROM cashfree_payment_attempts a JOIN account_orders o ON o.id=a.order_id JOIN users u ON u.id=o.user_id WHERE a.id=? AND a.payment_environment<>'sandbox'", [id]);
     if (!rows.length) fail(404, 'PAYMENT_NOT_FOUND', 'Payment not found.');
     const [transactions] = await pool.execute('SELECT kind,status,amount,currency,provider_reference paymentReference,payment_method paymentMethod,transaction_at transactionAt FROM cashfree_payment_transactions WHERE attempt_id=? ORDER BY transaction_at,id', [id]);
     return ok(res, { ...rows[0], transactions: transactions.map((row) => ({ ...row, amount: String(row.amount) })) });
   });
   router.post('/:paymentId/recheck', async (req, res) => {
     const id = parse(uuid, req.params.paymentId);
-    const [rows] = await pool.execute('SELECT a.order_id,a.id attempt_id,o.user_id FROM cashfree_payment_attempts a JOIN account_orders o ON o.id=a.order_id WHERE a.id=?', [id]);
+    const [rows] = await pool.execute("SELECT a.order_id,a.id attempt_id,o.user_id FROM cashfree_payment_attempts a JOIN account_orders o ON o.id=a.order_id WHERE a.id=? AND a.payment_environment<>'sandbox'", [id]);
     if (!rows.length) fail(404, 'PAYMENT_NOT_FOUND', 'Payment not found.');
     return ok(res, await verifyAttempt(pool, config, provider, rows[0].order_id, rows[0].user_id, rows[0].attempt_id));
   });

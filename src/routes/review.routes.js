@@ -113,7 +113,7 @@ export function customerReviewsRouter(pool) {
         await lockCheckoutSession(c, req.user, req.get("X-CSRF-Token"));
         const productId = await publicProductId(c, key);
         const [[buyer]] = await c.execute(
-          "SELECT EXISTS(SELECT 1 FROM account_order_items i JOIN account_orders o ON o.id=i.order_id WHERE o.user_id=? AND i.product_id=? AND o.status='delivered') verified",
+          "SELECT EXISTS(SELECT 1 FROM account_order_items i JOIN account_orders o ON o.id=i.order_id WHERE o.user_id=? AND i.product_id=? AND o.status='delivered' AND COALESCE(o.payment_environment,'production')<>'sandbox') verified",
           [req.user.id, productId],
         );
         const [[customer]] = await c.execute(

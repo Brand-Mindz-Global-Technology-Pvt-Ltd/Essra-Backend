@@ -46,7 +46,7 @@ export function adminRouter(pool, config, authenticate) {
       paging.extend({ status: z.string().trim().max(30).default(""), channel: z.enum(["", "Online", "Offline", "Unverified"]).default("") }).strict(),
       req.query,
     );
-    const conditions = [], params = [];
+    const conditions = ["COALESCE(o.payment_environment,'production')<>'sandbox'", "LOWER(COALESCE(o.payment_status,''))<>'test_paid'"], params = [];
     if (search) {
       conditions.push("(LOCATE(?,o.order_number)>0 OR LOCATE(?,u.name)>0 OR LOCATE(?,u.email)>0)");
       params.push(search, search, search);
@@ -56,14 +56,14 @@ export function adminRouter(pool, config, authenticate) {
       params.push(status);
     }
     if (channel) { conditions.push("o.order_channel=?"); params.push(channel); }
-    const where = conditions.length ? ` WHERE ${conditions.join(" AND ")}` : "";
+    const where = ` WHERE ${conditions.join(" AND ")}`;
     const source = "FROM account_orders o JOIN users u ON u.id=o.user_id";
     const [[count]] = await pool.execute(`SELECT COUNT(*) total ${source}${where}`, params);
     const [rows] = await pool.execute(
       `SELECT o.id,o.order_number,o.total,o.currency,o.created_at,o.status,o.order_channel,o.payment_status,o.payment_method,o.payment_environment,u.name customer ${source}${where} ORDER BY o.created_at DESC,o.id DESC LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`,
       params,
     );
-    const [statuses] = await pool.execute("SELECT DISTINCT status FROM account_orders ORDER BY status");
+    const [statuses] = await pool.execute("SELECT DISTINCT status FROM account_orders WHERE COALESCE(payment_environment,'production')<>'sandbox' AND LOWER(COALESCE(payment_status,''))<>'test_paid' ORDER BY status");
     return ok(res, {
       items: rows.map(row => ({
         id: row.id,
