@@ -147,6 +147,7 @@ export const productInput = z
     bestSeller: z.boolean().default(false),
     customerFavorite: z.boolean().default(false),
     newArrival: z.boolean().default(false),
+    everydayEssential: z.boolean().default(false),
     sortOrder: z.coerce.number().int().min(0).max(100000).default(0),
   })
   .strict()
@@ -214,6 +215,7 @@ export function publicProduct(r, includeGallery = false) {
     bestSeller: Boolean(r.best_seller),
     customerFavorite: Boolean(r.customer_favorite),
     newArrival: Boolean(r.new_arrival),
+    everydayEssential: Boolean(r.everyday_essential),
     tabs: [
       r.best_seller && "best-sellers",
       r.customer_favorite && "favourites",
@@ -223,7 +225,7 @@ export function publicProduct(r, includeGallery = false) {
   };
 }
 const summaryColumns =
-  "p.id,p.slug,p.name,p.description,p.image,p.category_id,p.price,p.original_price,p.weight,p.tone,p.active,p.in_stock,p.best_seller,p.customer_favorite,p.new_arrival,p.sort_order,p.family,p.preparation_minutes,p.recipe_label,p.price_note,p.delivery_text,p.preparation_label,p.shipping_text,JSON_EXTRACT(p.knowledge,'$.servings') servings";
+  "p.id,p.slug,p.name,p.description,p.image,p.category_id,p.price,p.original_price,p.weight,p.tone,p.active,p.in_stock,p.best_seller,p.customer_favorite,p.new_arrival,p.everyday_essential,p.sort_order,p.family,p.preparation_minutes,p.recipe_label,p.price_note,p.delivery_text,p.preparation_label,p.shipping_text,JSON_EXTRACT(p.knowledge,'$.servings') servings";
 const source = "FROM products p LEFT JOIN category c ON c.id=p.category_id";
 export function productRouter(pool, { publicRead = false } = {}) {
   const router = Router();
@@ -337,6 +339,7 @@ export function productRouter(pool, { publicRead = false } = {}) {
       input.bestSeller ? 1 : 0,
       input.customerFavorite ? 1 : 0,
       input.newArrival ? 1 : 0,
+      input.everydayEssential ? 1 : 0,
       input.sortOrder,
       JSON.stringify(input.gallery),
       input.family || null,
@@ -353,12 +356,12 @@ export function productRouter(pool, { publicRead = false } = {}) {
     ];
     if (req.params.id)
       await pool.execute(
-        "UPDATE products SET name=?,slug=?,description=?,image=?,category_id=?,price=?,original_price=?,weight=?,tone=?,active=?,in_stock=?,best_seller=?,customer_favorite=?,new_arrival=?,sort_order=?,gallery=?,family=?,preparation_minutes=?,recipe_label=?,price_note=?,delivery_text=?,preparation_label=?,shipping_text=?,knowledge=? WHERE id=?",
+        "UPDATE products SET name=?,slug=?,description=?,image=?,category_id=?,price=?,original_price=?,weight=?,tone=?,active=?,in_stock=?,best_seller=?,customer_favorite=?,new_arrival=?,everyday_essential=?,sort_order=?,gallery=?,family=?,preparation_minutes=?,recipe_label=?,price_note=?,delivery_text=?,preparation_label=?,shipping_text=?,knowledge=? WHERE id=?",
         [...values, id],
       );
     else
       await pool.execute(
-        "INSERT INTO products(name,slug,description,image,category_id,price,original_price,weight,tone,active,in_stock,best_seller,customer_favorite,new_arrival,sort_order,gallery,family,preparation_minutes,recipe_label,price_note,delivery_text,preparation_label,shipping_text,knowledge,id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO products(name,slug,description,image,category_id,price,original_price,weight,tone,active,in_stock,best_seller,customer_favorite,new_arrival,everyday_essential,sort_order,gallery,family,preparation_minutes,recipe_label,price_note,delivery_text,preparation_label,shipping_text,knowledge,id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         [...values, id],
       );
     return ok(res, { id }, req.params.id ? 200 : 201);

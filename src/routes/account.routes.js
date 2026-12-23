@@ -190,10 +190,13 @@ export function accountRouter(pool, authenticate, config={}, sms) {
     });return ok(res,{reference:report.id,message:'Report received for manual support review. No return, replacement or refund has been approved.'},201);
   });
   router.get("/orders", async (req,res) => {
-    const {page} = parse(z.object({page:z.coerce.number().int().min(1).max(100000).default(1)}).strict(),req.query);
+    const {page,status} = parse(z.object({page:z.coerce.number().int().min(1).max(100000).default(1),status:z.enum(["active","pending","confirmed"]).default("active")}).strict(),req.query);
     const pageSize = 10, offset = (page-1)*pageSize;
-    const [[count]] = await pool.execute("SELECT COUNT(*) total FROM account_orders WHERE user_id=? AND LOWER(status)<>'test' AND COALESCE(payment_environment,'production')<>'sandbox' AND LOWER(COALESCE(payment_status,''))<>'test_paid'",[req.user.id]);
-    const [rows] = await pool.query("SELECT id,order_channel,order_number,status,coupon_code,discount_amount,subtotal,payment_status,payment_method,payment_environment,tracking_number,shipped_at,delivered_at,currency,total,items,created_at FROM account_orders WHERE user_id=? AND LOWER(status)<>'test' AND COALESCE(payment_environment,'production')<>'sandbox' AND LOWER(COALESCE(payment_status,''))<>'test_paid' ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?",[req.user.id,pageSize,offset]);
+    const statusClause = status === "active" ? " AND LOWER(status) IN ('pending','confirmed')" : " AND LOWER(status)=?";
+    const params = status === "active" ? [req.user.id] : [req.user.id,status];
+    const filters = "user_id=? AND LOWER(status)<>'test' AND COALESCE(payment_environment,'production')<>'sandbox' AND LOWER(COALESCE(payment_status,''))<>'test_paid'";
+    const [[count]] = await pool.execute(`SELECT COUNT(*) total FROM account_orders WHERE ${filters}${statusClause}`,params);
+    const [rows] = await pool.query(`SELECT id,order_channel,order_number,status,coupon_code,discount_amount,subtotal,payment_status,payment_method,payment_environment,tracking_number,shipped_at,delivered_at,currency,total,items,created_at FROM account_orders WHERE ${filters}${statusClause} ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?`,[...params,pageSize,offset]);
     const [lineItems] = rows.length ? await pool.query("SELECT id,order_id,product_name,quantity,unit_price,line_total FROM account_order_items WHERE order_id IN (?) ORDER BY id",[rows.map(row=>row.id)]) : [[]];
     return ok(res,{items:rows.map(row=>({id:row.id,number:row.order_number,couponCode:row.coupon_code||null,...orderChannelDetails(row.order_channel),status:row.status,paymentStatus:row.payment_status,paymentMethod:row.payment_method,paymentEnvironment:row.payment_environment,testPayment:row.payment_environment==='sandbox',invoiceNumber:row.payment_environment==='sandbox'?null:`INV-${row.order_number}`,trackingNumber:row.tracking_number,shippedAt:row.shipped_at,deliveredAt:row.delivered_at,currency:row.currency,total:row.total,items:lineItems.some(item=>item.order_id===row.id)?lineItems.filter(item=>item.order_id===row.id).map(item=>({id:item.id,name:item.product_name,quantity:item.quantity,unitPrice:item.unit_price,lineTotal:item.line_total})):typeof row.items==='string'?JSON.parse(row.items):row.items,createdAt:row.created_at})),total:Number(count.total),page,pageSize});
   });

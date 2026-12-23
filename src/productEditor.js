@@ -176,5 +176,11 @@ export function productEditorFields(categories) {
     { name: "bestSeller", label: "Best Sellers", type: "checkbox" },
     { name: "customerFavorite", label: "Customer Favorites", type: "checkbox" },
     { name: "newArrival", label: "New Arrivals", type: "checkbox" },
+    {
+      name: "everydayEssential",
+      label: "Everyday Essentials",
+      type: "checkbox",
+      hint: "Show this active product in the homepage Everyday Essentials section.",
+    },
   ];
 }
