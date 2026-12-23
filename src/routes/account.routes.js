@@ -54,6 +54,51 @@ export function accountRouter(pool, authenticate, config={}, sms) {
   router.use("/mobile", mobileChangeRouter(pool,config,sms));
   router.use("/orders", orderRouter(pool, config));
   router.use('/payments', customerPaymentRouter(pool, config));
+  router.get('/saved-recipes', async (req, res) => {
+    const [rows] = await pool.execute(
+      `SELECT p.id,p.slug,p.title,c.name category,p.description,p.image,p.hero_alt alt,
+              p.minutes,p.servings,p.difficulty,s.saved_at
+       FROM user_saved_recipes s
+       JOIN recipe_posts p ON p.id=s.recipe_id
+       JOIN recipe_categories c ON c.id=p.category_id
+       WHERE s.user_id=? AND p.status='Published' AND p.published_at<=UTC_TIMESTAMP()
+       ORDER BY s.saved_at DESC,p.id DESC`,
+      [req.user.id],
+    );
+    return ok(res, { items: rows.map((row) => ({
+      id: row.id, slug: row.slug, title: row.title, category: row.category,
+      description: row.description, image: row.image, alt: row.alt,
+      minutes: Number(row.minutes), servings: Number(row.servings),
+      difficulty: row.difficulty, savedAt: row.saved_at,
+    })) });
+  });
+  router.put('/saved-recipes/:recipeId', async (req, res) => {
+    const recipeId = parse(idSchema, req.params.recipeId);
+    await transaction(pool, async (connection) => {
+      await lockCheckoutSession(connection, req.user, req.get('X-CSRF-Token'));
+      const [recipes] = await connection.execute(
+        "SELECT id FROM recipe_posts WHERE id=? AND status='Published' AND published_at<=UTC_TIMESTAMP()",
+        [recipeId],
+      );
+      if (!recipes.length) fail(404, 'NOT_FOUND', 'Recipe not found.');
+      await connection.execute(
+        'INSERT IGNORE INTO user_saved_recipes(user_id,recipe_id) VALUES(?,?)',
+        [req.user.id, recipeId],
+      );
+    });
+    return ok(res, { saved: true });
+  });
+  router.delete('/saved-recipes/:recipeId', async (req, res) => {
+    const recipeId = parse(idSchema, req.params.recipeId);
+    await transaction(pool, async (connection) => {
+      await lockCheckoutSession(connection, req.user, req.get('X-CSRF-Token'));
+      await connection.execute(
+        'DELETE FROM user_saved_recipes WHERE user_id=? AND recipe_id=?',
+        [req.user.id, recipeId],
+      );
+    });
+    return res.status(204).end();
+  });
   router.get("/", async (req, res) => {
     const [[users], [addresses]] = await Promise.all([
       pool.execute("SELECT id,customer_number,name,username,email,phone,registration_source,active,created_at,avatar_data,avatar_mime FROM users WHERE id=?", [req.user.id]),
