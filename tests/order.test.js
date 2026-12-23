@@ -16,14 +16,14 @@ test('website orders require online payment, use server prices and retain idempo
       calls.push({ sql, params });
       if(sql.startsWith('SELECT id,active FROM users'))return [[{id:'customer-id',active:1}]];
       if(sql.startsWith('SELECT token_hash,csrf_token FROM sessions'))return [[{token_hash:'a'.repeat(64),csrf_token:'test-csrf'}]];
-      if (sql.startsWith('SELECT id,order_number')) return [saved ? [{ id: saved.id, number: saved.order_number, total: '398.00', subtotal: '398.00', discount_amount: '0.00', coupon_code: null, payment_method: 'cashfree', payment_environment: 'sandbox', order_channel: saved.order_channel }] : []];
+      if (sql.startsWith('SELECT id,order_number')) return [saved ? [{ id: saved.id, number: saved.order_number, total: '398.00', subtotal: '398.00', discount_amount: '0.00', coupon_code: null, payment_method: 'cashfree', payment_environment: 'production', order_channel: saved.order_channel }] : []];
       if (sql.startsWith('SELECT p.id')) return [[{id:'samba-rava',name:'Samba Rava',price:fixturePrice,active:1,in_stock:1}]];
       if (sql.startsWith('INSERT INTO account_orders')) saved = {id:params[0],order_number:params[2],order_channel:params.at(-1)};
       return [[]];
     },
   };
   const app = express(); app.use(express.json());
-  const paymentConfig={cashfreeCustomerPaymentsAvailable:true,CASHFREE_ENV:'sandbox',cashfreeSandboxTesterEmails:['test@example.invalid']};
+  const paymentConfig={cashfreeCustomerPaymentsAvailable:true,CASHFREE_ENV:'production'};
   app.use('/account', accountRouter({getConnection:async()=>connection}, (req,res,next) => {
     if (!req.headers.authorization) return res.sendStatus(401);
     req.user={id:'customer-id',email:'test@example.invalid',token_hash:'a'.repeat(64)}; next();
@@ -57,7 +57,7 @@ test('website orders require online payment, use server prices and retain idempo
   assert.equal(data.status,'pending'); assert.equal(data.paymentStatus,'unpaid');
   const insert=calls.find(call=>call.sql.startsWith('INSERT INTO account_orders'));
   assert.equal(insert.params[1],'customer-id'); assert.equal(insert.params[3],398);
-  assert.equal(insert.params[5],'cashfree'); assert.equal(insert.params[6],'sandbox');
+  assert.equal(insert.params[5],'cashfree'); assert.equal(insert.params[6],'production');
   assert.match(insert.sql,/'pending','INR'/);
   const retry=await post(body); assert.equal((await retry.json()).data.id,data.id);
   assert.equal(calls.filter(call=>call.sql.startsWith('INSERT INTO account_orders')).length,1);

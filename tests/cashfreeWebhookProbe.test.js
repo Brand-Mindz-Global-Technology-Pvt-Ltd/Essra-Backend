@@ -18,7 +18,7 @@ test('Cashfree dashboard probe gets a side-effect-free acknowledgement while uns
   const app = express();
   app.use(express.json({ verify: (req, _res, buffer) => { req.rawBody = Buffer.from(buffer); } }));
   app.use(cashfreeWebhookRouter({ execute: async () => { dbCalls += 1; throw new Error('unexpected database access'); } }, {
-    CASHFREE_ENV: 'sandbox',
+    CASHFREE_ENV: 'production',
   }, { verifyWebhook: () => false }));
   const server = createServer(app).listen(0, '127.0.0.1');
   await new Promise((resolve) => server.once('listening', resolve));

@@ -30,7 +30,9 @@ const envSchema = z.object({
   CONTACT_TO: z.union([z.literal(""),z.string().email()]).default(""),
   OTP_SECRET: z.union([z.literal(""),z.string().min(32)]).default(""),
   CASHFREE_ENABLED: z.enum(["true", "false"]).default("false"),
-  CASHFREE_ENV: z.enum(["sandbox", "production"]).default("sandbox"),
+  // This release is production-only. Test/sandbox credentials are rejected so
+  // a misconfigured production process cannot silently target Cashfree sandbox.
+  CASHFREE_ENV: z.literal("production").default("production"),
   CASHFREE_CLIENT_ID: z.string().default(""),
   CASHFREE_CLIENT_SECRET: z.string().default(""),
   CASHFREE_WEBHOOK_SECRET: z.string().default(""),
@@ -89,9 +91,7 @@ export function loadConfig(
     ? "__Host-essra_session"
     : "essra_session";
   config.adminCookieName = config.production ? "__Host-essra_admin_session" : "essra_admin_session";
-  config.cashfreeBaseUrl = config.CASHFREE_ENV === "production"
-    ? "https://api.cashfree.com/pg"
-    : "https://sandbox.cashfree.com/pg";
+  config.cashfreeBaseUrl = "https://api.cashfree.com/pg";
   let cashfreeConfigurationError;
   for (const key of ["CASHFREE_RETURN_URL", "CASHFREE_NOTIFY_URL"]) {
     const value = config[key];
@@ -128,8 +128,6 @@ export function loadConfig(
 }
 
 export function cashfreeCustomerPaymentsAvailableFor(config, user) {
-  // Sandbox testing is available to every authenticated customer. Sandbox
-  // orders remain marked test-only and are excluded from fulfillment/revenue.
   return Boolean(config.cashfreeCustomerPaymentsAvailable && user?.id);
 }
 

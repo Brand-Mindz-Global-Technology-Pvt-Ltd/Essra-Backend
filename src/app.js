@@ -15,6 +15,7 @@ import { contactRouter } from "./routes/contact.routes.js";
 import { productRouter } from './routes/product.routes.js';
 import { publicBlogRouter } from './routes/blog.routes.js';
 import { cashfreeWebhookRouter } from './routes/payment.routes.js';
+import { publicRecipeRouter } from './routes/recipe.routes.js';
 
 export function createApp({ pool, config, logRequests = true, mailer = createSignupMailer(config), sms }) {
   const app = express();
@@ -111,6 +112,7 @@ export function createApp({ pool, config, logRequests = true, mailer = createSig
   app.use('/api/v1/catalog/products',productRouter(pool,{publicRead:true}));
   app.use('/api/v1/catalog/categories',publicCategoryRouter(pool));
   app.use('/api/v1/blogs', publicBlogRouter(pool));
+  app.use('/api/v1/recipes', publicRecipeRouter(pool));
   app.use('/api/v1/contact', contactRouter(pool, mailer));
   app.use('/api/v1/payments/cashfree', cashfreeWebhookRouter(pool, config));
   app.use("/api/v1/account", accountRouter(pool, authenticate, config, sms));

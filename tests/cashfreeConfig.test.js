@@ -6,13 +6,13 @@ const common = {
   NODE_ENV: 'production',
   DB_NAME: 'essra', DB_USER: 'app', DB_PASSWORD: 'test-only',
   CORS_ORIGINS: 'https://essrafoods.com',
-  CASHFREE_ENABLED: 'true', CASHFREE_ENV: 'sandbox',
-  CASHFREE_CLIENT_ID: 'sandbox-id', CASHFREE_CLIENT_SECRET: 'sandbox-secret',
+  CASHFREE_ENABLED: 'true', CASHFREE_ENV: 'production',
+  CASHFREE_CLIENT_ID: 'production-id', CASHFREE_CLIENT_SECRET: 'production-secret',
   CASHFREE_RETURN_URL: 'https://essrafoods.com/payments/return',
   CASHFREE_NOTIFY_URL: 'https://api.essrafoods.com/api/v1/payments/cashfree/webhook',
 };
 
-test('sandbox checkout is available to any authenticated customer when configured', () => {
+test('production checkout is available to any authenticated customer when configured', () => {
   const config = loadConfig(common);
   assert.equal(config.CASHFREE_API_VERSION, '2025-01-01');
   assert.equal(cashfreeCustomerPaymentsAvailableFor(config, { id: 'customer-1', email: 'one@example.com' }), true);
@@ -24,6 +24,10 @@ test('production checkout uses the same customer payment flow for every signed-i
   const config = loadConfig({ ...common, CASHFREE_ENV: 'production' });
   assert.equal(config.cashfreeCustomerPaymentsAvailable, true);
   assert.equal(cashfreeCustomerPaymentsAvailableFor(config, { id: 'customer-3', email: 'customer@essrafoods.com' }), true);
+});
+
+test('sandbox environment configuration is rejected', () => {
+  assert.throws(() => loadConfig({ ...common, CASHFREE_ENV: 'sandbox' }), /Invalid configuration/);
 });
 
 test('customer checkout remains disabled unless its single enable flag and credentials are present', () => {

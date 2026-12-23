@@ -4,10 +4,10 @@ import { createHmac } from 'node:crypto';
 import { createCashfreeProvider } from '../src/cashfreeProvider.js';
 
 const config = {
-  cashfreeBaseUrl: 'https://sandbox.cashfree.com/pg',
+  cashfreeBaseUrl: 'https://api.cashfree.com/pg',
   cashfreeConfigured: true,
   CASHFREE_API_VERSION: '2026-01-01',
-  CASHFREE_CLIENT_ID: 'sandbox-client',
+  CASHFREE_CLIENT_ID: 'production-client',
   CASHFREE_CLIENT_SECRET: 'test-secret',
 };
 
@@ -18,8 +18,8 @@ test('Cashfree calls use the fixed configured host, server credentials and idemp
     return { ok: true, json: async () => ({ order_id: 'essra_123' }) };
   });
   await provider.createOrder({ order_id: 'essra_123', order_amount: 10, order_currency: 'INR' }, 'request-id');
-  assert.equal(captured.url, 'https://sandbox.cashfree.com/pg/orders');
-  assert.equal(captured.options.headers['x-client-id'], 'sandbox-client');
+  assert.equal(captured.url, 'https://api.cashfree.com/pg/orders');
+  assert.equal(captured.options.headers['x-client-id'], 'production-client');
   assert.equal(captured.options.headers['x-client-secret'], 'test-secret');
   assert.equal(captured.options.headers['x-idempotency-key'], 'request-id');
   assert.equal(captured.options.headers['x-api-version'], '2026-01-01');
