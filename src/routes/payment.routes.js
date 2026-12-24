@@ -7,6 +7,7 @@ import { transaction } from '../db.js';
 import { minorUnits } from '../financialAmounts.js';
 import { createCashfreeProvider } from '../cashfreeProvider.js';
 import { cashfreeCustomerPaymentUnavailableReason, cashfreeCustomerPaymentsAvailableFor } from '../config.js';
+import { publicOrderNumber } from '../orderNumber.js';
 
 const uuid = z.string().uuid();
 const amountCents = (value) => {
@@ -27,7 +28,7 @@ const isCashfreeDashboardProbe = (body) => body?.type === 'WEBHOOK'
   && Object.keys(body.data.test_object || {}).sort().join(',') === 'test_key';
 
 async function ownedOrder(db, orderId, userId, lock = false) {
-  const [rows] = await db.execute(`SELECT id,user_id,order_number,status,currency,total,payment_status,payment_method,payment_environment,shipping_address FROM account_orders WHERE id=? AND user_id=?${lock ? ' FOR UPDATE' : ''}`, [orderId, userId]);
+  const [rows] = await db.execute(`SELECT id,user_id,order_number,public_order_number,status,currency,total,payment_status,payment_method,payment_environment,shipping_address FROM account_orders WHERE id=? AND user_id=?${lock ? ' FOR UPDATE' : ''}`, [orderId, userId]);
   if (!rows.length) fail(404, 'ORDER_NOT_FOUND', 'Order not found.');
   return rows[0];
 }
@@ -59,7 +60,7 @@ async function createAttempt(pool, config, provider, orderId, user, checkoutMode
     if (['failed','cancelled'].includes(String(order.payment_status).toLowerCase())) await db.execute("UPDATE account_orders SET payment_status='unpaid' WHERE id=? AND user_id=?", [orderId, userId]);
     return { order, attempt: { id, order_id: orderId, provider_order_id: providerOrderId, idempotency_key: idempotencyKey, amount: order.total, currency: order.currency }, reused: false };
   });
-  if (selected.paid) return { status: selected.order.payment_environment === 'sandbox' ? 'paid_test' : 'paid', testMode: selected.order.payment_environment === 'sandbox', orderId, orderNumber: selected.order.order_number };
+  if (selected.paid) return { status: selected.order.payment_environment === 'sandbox' ? 'paid_test' : 'paid', testMode: selected.order.payment_environment === 'sandbox', orderId, orderNumber: publicOrderNumber(selected.order.public_order_number, selected.order.order_number) };
   if (selected.reused) return { status: selected.attempt.status, attemptId: selected.attempt.id, paymentSessionId: selected.attempt.payment_session_id, environment: selected.attempt.payment_environment };
 
   const address = typeof selected.order.shipping_address === 'string' ? JSON.parse(selected.order.shipping_address) : selected.order.shipping_address || {};
@@ -81,7 +82,7 @@ async function createAttempt(pool, config, provider, orderId, user, checkoutMode
         notify_url: config.CASHFREE_NOTIFY_URL,
         ...(providerPaymentMode ? { payment_methods: providerPaymentMode } : {}),
       },
-      order_note: `ESSRA order ${selected.order.order_number}`.slice(0, 250),
+      order_note: `ESSRA order ${publicOrderNumber(selected.order.public_order_number, selected.order.order_number)}`.slice(0, 250),
     }, selected.attempt.idempotency_key);
     if (!response?.payment_session_id || response?.order_id !== selected.attempt.provider_order_id) throw new Error('Invalid Cashfree response');
     await pool.execute("UPDATE cashfree_payment_attempts SET cashfree_order_id=?,payment_session_id=?,session_expires_at=?,status='Pending' WHERE id=? AND status IN ('Creating','Unknown')", [String(response.cf_order_id || ''), response.payment_session_id, response.order_expiry_time ? new Date(response.order_expiry_time) : null, selected.attempt.id]);
@@ -94,10 +95,10 @@ async function createAttempt(pool, config, provider, orderId, user, checkoutMode
 }
 
 async function verifyAttempt(pool, config, provider, orderId, userId, attemptId = null) {
-  const [rows] = await pool.execute(`SELECT a.*,o.user_id,o.order_number,o.status order_status,o.currency order_currency,o.total FROM cashfree_payment_attempts a JOIN account_orders o ON o.id=a.order_id WHERE a.order_id=? AND o.user_id=?${attemptId ? ' AND a.id=?' : ''} ORDER BY a.attempt_number DESC LIMIT 1`, attemptId ? [orderId, userId, attemptId] : [orderId, userId]);
+  const [rows] = await pool.execute(`SELECT a.*,o.user_id,o.order_number,o.public_order_number,o.status order_status,o.currency order_currency,o.total FROM cashfree_payment_attempts a JOIN account_orders o ON o.id=a.order_id WHERE a.order_id=? AND o.user_id=?${attemptId ? ' AND a.id=?' : ''} ORDER BY a.attempt_number DESC LIMIT 1`, attemptId ? [orderId, userId, attemptId] : [orderId, userId]);
   if (!rows.length) fail(404, 'PAYMENT_NOT_FOUND', 'Payment attempt not found.');
   const attempt = rows[0];
-  if (attempt.status === 'Paid') return { status: attempt.payment_environment === 'sandbox' ? 'paid_test' : 'paid', testMode: attempt.payment_environment === 'sandbox', orderId, orderNumber: attempt.order_number };
+  if (attempt.status === 'Paid') return { status: attempt.payment_environment === 'sandbox' ? 'paid_test' : 'paid', testMode: attempt.payment_environment === 'sandbox', orderId, orderNumber: publicOrderNumber(attempt.public_order_number, attempt.order_number) };
   if (attempt.payment_environment !== config.CASHFREE_ENV) fail(409, 'PAYMENT_ENVIRONMENT_NOT_ACTIVE', 'This payment belongs to a different Cashfree environment and cannot be reconciled with the currently active credentials.');
   let providerOrder, payments;
   try {
@@ -111,7 +112,7 @@ async function verifyAttempt(pool, config, provider, orderId, userId, attemptId 
     const next = providerOrder?.order_status === 'EXPIRED' ? 'Expired' : cancelled ? 'Failed' : Array.isArray(payments) && payments.some((p) => p.payment_status === 'FAILED') ? 'Failed' : 'Pending';
     await pool.execute("UPDATE cashfree_payment_attempts SET status=IF(status='Paid',status,?),failure_reason=IF(?='Failed',?,failure_reason) WHERE id=?", [next, next, cancelled ? 'Payment cancelled or dropped by customer' : 'Payment failed', attempt.id]);
     if (next === 'Failed' || next === 'Expired') await pool.execute("UPDATE account_orders SET payment_status=? WHERE id=? AND user_id=? AND LOWER(payment_status) NOT IN ('paid','test_paid')", [cancelled ? 'cancelled' : 'failed', orderId, userId]);
-    return { status: cancelled ? 'cancelled' : next.toLowerCase(), orderId, orderNumber: attempt.order_number };
+    return { status: cancelled ? 'cancelled' : next.toLowerCase(), orderId, orderNumber: publicOrderNumber(attempt.public_order_number, attempt.order_number) };
   }
   const successful = (Array.isArray(payments) ? payments : []).filter((payment) => payment.payment_status === 'SUCCESS' && payment.is_captured !== false);
   if (!successful.length) {
@@ -136,7 +137,7 @@ async function verifyAttempt(pool, config, provider, orderId, userId, attemptId 
     const [otherPaid] = await db.execute("SELECT id FROM cashfree_payment_transactions WHERE order_id=? AND kind='Payment' AND status='Completed' AND provider_reference<>?", [orderId, String(paid.cf_payment_id)]);
     const totalMismatch = amountCents(locked[0].total) !== amountCents(paid.payment_amount) || locked[0].currency !== paid.payment_currency;
     await db.execute("UPDATE cashfree_payment_attempts SET status='Paid',cashfree_order_id=?,payment_method=?,verified_at=UTC_TIMESTAMP(),reconciliation_status=? WHERE id=?", [String(providerOrder.cf_order_id || attempt.cashfree_order_id || ''), String(paid.payment_group || '').slice(0, 80) || null, late || otherPaid.length || totalMismatch ? 'Review' : 'Clear', attempt.id]);
-    if (totalMismatch) return { status: 'paid_review', orderId, orderNumber: attempt.order_number };
+    if (totalMismatch) return { status: 'paid_review', orderId, orderNumber: publicOrderNumber(attempt.public_order_number, attempt.order_number) };
     if (attempt.payment_environment === 'production' && locked[0].coupon_code && Number(locked[0].discount_amount) > 0) {
       const [redemptions] = await db.execute('SELECT order_id FROM coupon_redemptions WHERE order_id=? FOR UPDATE', [orderId]);
       if (!redemptions.length) {
@@ -150,7 +151,7 @@ async function verifyAttempt(pool, config, provider, orderId, userId, attemptId 
     const paidStatus = attempt.payment_environment === 'sandbox' ? 'test_paid' : 'paid';
     if (!late && attempt.payment_environment === 'production') await db.execute("UPDATE account_orders SET payment_status=?,payment_method='cashfree',status=IF(LOWER(status)='pending','confirmed',status) WHERE id=?", [paidStatus, orderId]);
     else await db.execute("UPDATE account_orders SET payment_status=?,payment_method='cashfree' WHERE id=?", [paidStatus, orderId]);
-    return { status: late || otherPaid.length ? 'paid_review' : attempt.payment_environment === 'sandbox' ? 'paid_test' : 'paid', testMode: attempt.payment_environment === 'sandbox', orderId, orderNumber: attempt.order_number };
+    return { status: late || otherPaid.length ? 'paid_review' : attempt.payment_environment === 'sandbox' ? 'paid_test' : 'paid', testMode: attempt.payment_environment === 'sandbox', orderId, orderNumber: publicOrderNumber(attempt.public_order_number, attempt.order_number) };
   });
   return result;
 }
@@ -178,9 +179,9 @@ export function customerPaymentRouter(pool, config, provider = createCashfreePro
   });
   router.get('/orders/:orderId/status', async (req, res) => {
     const orderId = parse(uuid, req.params.orderId);
-    const [rows] = await pool.execute("SELECT o.id,o.order_number,o.payment_status,o.payment_environment,o.status,o.payment_method,a.status attempt_status,a.reconciliation_status FROM account_orders o LEFT JOIN cashfree_payment_attempts a ON a.id=(SELECT a2.id FROM cashfree_payment_attempts a2 WHERE a2.order_id=o.id ORDER BY a2.attempt_number DESC LIMIT 1) WHERE o.id=? AND o.user_id=? AND COALESCE(o.payment_environment,'production')<>'sandbox' AND LOWER(COALESCE(o.payment_status,''))<>'test_paid'", [orderId, req.user.id]);
+    const [rows] = await pool.execute("SELECT o.id,o.order_number,o.public_order_number,o.payment_status,o.payment_environment,o.status,o.payment_method,a.status attempt_status,a.reconciliation_status FROM account_orders o LEFT JOIN cashfree_payment_attempts a ON a.id=(SELECT a2.id FROM cashfree_payment_attempts a2 WHERE a2.order_id=o.id ORDER BY a2.attempt_number DESC LIMIT 1) WHERE o.id=? AND o.user_id=? AND COALESCE(o.payment_environment,'production')<>'sandbox' AND LOWER(COALESCE(o.payment_status,''))<>'test_paid'", [orderId, req.user.id]);
     if (!rows.length) fail(404, 'ORDER_NOT_FOUND', 'Order not found.');
-    return ok(res, { orderId, orderNumber: rows[0].order_number, paymentStatus: rows[0].payment_status, paymentEnvironment: rows[0].payment_environment, testPayment: rows[0].payment_environment === 'sandbox', orderStatus: rows[0].status, attemptStatus: rows[0].attempt_status || null, reconciliationStatus: rows[0].reconciliation_status || 'Clear' });
+    return ok(res, { orderId, orderNumber: publicOrderNumber(rows[0].public_order_number, rows[0].order_number), paymentStatus: rows[0].payment_status, paymentEnvironment: rows[0].payment_environment, testPayment: rows[0].payment_environment === 'sandbox', orderStatus: rows[0].status, attemptStatus: rows[0].attempt_status || null, reconciliationStatus: rows[0].reconciliation_status || 'Clear' });
   });
   router.post('/orders/:orderId/retry', limiter, async (req, res) => {
     const orderId = parse(uuid, req.params.orderId);
@@ -238,13 +239,13 @@ export function adminPaymentRouter(pool, config, provider = createCashfreeProvid
   router.get('/', async (req, res) => {
     const { page, pageSize, search, status } = parse(paging, req.query);
     const where = ["a.payment_environment<>'sandbox'"], values = [];
-    if (search) { where.push('(LOCATE(?,o.order_number)>0 OR LOCATE(?,u.name)>0 OR LOCATE(?,u.email)>0 OR LOCATE(?,a.provider_order_id)>0)'); values.push(search, search, search, search); }
+    if (search) { where.push("(LOCATE(?,CONCAT('ESSRA-',LPAD(o.public_order_number,6,'0')))>0 OR LOCATE(?,o.order_number)>0 OR LOCATE(?,u.name)>0 OR LOCATE(?,u.email)>0 OR LOCATE(?,a.provider_order_id)>0)"); values.push(search, search, search, search, search); }
     if (status) { where.push('a.status=?'); values.push(status); }
     const clause = where.length ? ` WHERE ${where.join(' AND ')}` : '';
     const from = ' FROM cashfree_payment_attempts a JOIN account_orders o ON o.id=a.order_id JOIN users u ON u.id=o.user_id';
     const [[count]] = await pool.execute(`SELECT COUNT(*) total${from}${clause}`, values);
-    const [rows] = await pool.execute(`SELECT a.id paymentId,a.provider_order_id providerOrderId,a.cashfree_order_id cashfreeOrderId,a.payment_environment paymentEnvironment,a.status paymentStatus,a.payment_method paymentMethod,a.reconciliation_status reconciliationStatus,a.amount,a.currency,a.failure_reason failureReason,a.created_at transactionDate,o.id orderId,o.order_number orderNumber,o.status orderStatus,u.name customerName,u.email customerEmail,COALESCE((SELECT SUM(t.amount) FROM cashfree_payment_transactions t WHERE t.attempt_id=a.id AND t.kind='Payment' AND t.status='Completed'),0) grossPaid,COALESCE((SELECT SUM(t.amount) FROM cashfree_payment_transactions t WHERE t.attempt_id=a.id AND t.kind='Refund' AND t.status='Completed'),0) refunded${from}${clause} ORDER BY a.created_at DESC,a.id DESC LIMIT ${pageSize} OFFSET ${(page-1)*pageSize}`, values);
-    return ok(res, { items: rows.map((row) => ({ ...row, testPayment: row.paymentEnvironment === 'sandbox', amount: String(row.amount), grossPaid: String(row.grossPaid), refunded: String(row.refunded), netPaid: (amountCents(row.grossPaid) - amountCents(row.refunded)).toString() })), total: Number(count.total), page, pageSize, refundsEnabled: false });
+    const [rows] = await pool.execute(`SELECT a.id paymentId,a.provider_order_id providerOrderId,a.cashfree_order_id cashfreeOrderId,a.payment_environment paymentEnvironment,a.status paymentStatus,a.payment_method paymentMethod,a.reconciliation_status reconciliationStatus,a.amount,a.currency,a.failure_reason failureReason,a.created_at transactionDate,o.id orderId,o.order_number legacyOrderNumber,o.public_order_number,o.status orderStatus,u.name customerName,u.email customerEmail,COALESCE((SELECT SUM(t.amount) FROM cashfree_payment_transactions t WHERE t.attempt_id=a.id AND t.kind='Payment' AND t.status='Completed'),0) grossPaid,COALESCE((SELECT SUM(t.amount) FROM cashfree_payment_transactions t WHERE t.attempt_id=a.id AND t.kind='Refund' AND t.status='Completed'),0) refunded${from}${clause} ORDER BY a.created_at DESC,a.id DESC LIMIT ${pageSize} OFFSET ${(page-1)*pageSize}`, values);
+    return ok(res, { items: rows.map((row) => ({ ...row, orderNumber: publicOrderNumber(row.public_order_number, row.legacyOrderNumber), testPayment: row.paymentEnvironment === 'sandbox', amount: String(row.amount), grossPaid: String(row.grossPaid), refunded: String(row.refunded), netPaid: (amountCents(row.grossPaid) - amountCents(row.refunded)).toString() })), total: Number(count.total), page, pageSize, refundsEnabled: false });
   });
   router.get('/refunds/:refundId', async (req, res) => {
     const id = parse(uuid, req.params.refundId);
@@ -254,10 +255,10 @@ export function adminPaymentRouter(pool, config, provider = createCashfreeProvid
   });
   router.get('/:paymentId', async (req, res) => {
     const id = parse(uuid, req.params.paymentId);
-    const [rows] = await pool.execute("SELECT a.*,o.order_number,u.name customer_name,u.email customer_email FROM cashfree_payment_attempts a JOIN account_orders o ON o.id=a.order_id JOIN users u ON u.id=o.user_id WHERE a.id=? AND a.payment_environment<>'sandbox'", [id]);
+    const [rows] = await pool.execute("SELECT a.*,o.order_number,o.public_order_number,u.name customer_name,u.email customer_email FROM cashfree_payment_attempts a JOIN account_orders o ON o.id=a.order_id JOIN users u ON u.id=o.user_id WHERE a.id=? AND a.payment_environment<>'sandbox'", [id]);
     if (!rows.length) fail(404, 'PAYMENT_NOT_FOUND', 'Payment not found.');
     const [transactions] = await pool.execute('SELECT kind,status,amount,currency,provider_reference paymentReference,payment_method paymentMethod,transaction_at transactionAt FROM cashfree_payment_transactions WHERE attempt_id=? ORDER BY transaction_at,id', [id]);
-    return ok(res, { ...rows[0], transactions: transactions.map((row) => ({ ...row, amount: String(row.amount) })) });
+    return ok(res, { ...rows[0], orderNumber: publicOrderNumber(rows[0].public_order_number, rows[0].order_number), transactions: transactions.map((row) => ({ ...row, amount: String(row.amount) })) });
   });
   router.post('/:paymentId/recheck', async (req, res) => {
     const id = parse(uuid, req.params.paymentId);

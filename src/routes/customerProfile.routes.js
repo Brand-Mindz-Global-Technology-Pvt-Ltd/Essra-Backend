@@ -1,4 +1,5 @@
 import { orderChannelDetails } from '../orderChannel.js';
+import { publicOrderNumber } from '../orderNumber.js';
 import { Router } from "express";
 import { z } from "zod";
 import { parse, ok, fail } from "../http.js";
@@ -48,7 +49,7 @@ export function customerProfileRouter(pool) {
       [id],
     );
     const [rows] = await pool.execute(
-      `SELECT id,order_channel,order_number,status,currency,total,payment_status,payment_method,payment_environment,items,tracking_number,shipped_at,delivered_at,created_at FROM account_orders WHERE user_id=? AND LOWER(status)<>'test' AND COALESCE(payment_environment,'production')<>'sandbox' AND LOWER(COALESCE(payment_status,''))<>'test_paid' ORDER BY created_at DESC,id DESC LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`,
+      `SELECT id,order_channel,order_number,public_order_number,status,currency,total,payment_status,payment_method,payment_environment,items,tracking_number,shipped_at,delivered_at,created_at FROM account_orders WHERE user_id=? AND LOWER(status)<>'test' AND COALESCE(payment_environment,'production')<>'sandbox' AND LOWER(COALESCE(payment_status,''))<>'test_paid' ORDER BY created_at DESC,id DESC LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`,
       [id],
     );
     const [items] = rows.length
@@ -65,7 +66,7 @@ export function customerProfileRouter(pool) {
             typeof row.items === "string" ? JSON.parse(row.items) : row.items;
         return {
           id: row.id,
-          number: row.order_number,
+          number: publicOrderNumber(row.public_order_number, row.order_number),
           createdAt: row.created_at,
           ...orderChannelDetails(row.order_channel),
           channelAvailable: true,

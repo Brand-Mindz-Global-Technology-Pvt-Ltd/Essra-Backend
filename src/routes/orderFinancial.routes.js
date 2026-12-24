@@ -93,9 +93,22 @@ async function lockOrder(db, id) {
 async function validateBudget(db, order, record, excludeId = "") {
   if (order.currency !== record.currency)
     fail(422, "CURRENCY_MISMATCH", "Use the order currency.");
+  // Refund ceilings must include both admin-verified history and captured
+  // production Cashfree transactions. Include pending refunds as reserved
+  // amounts so two admins cannot independently over-refund the same balance.
   const [[totals]] = await db.execute(
-    "SELECT COALESCE(SUM(CASE WHEN kind='Payment' THEN amount ELSE 0 END),0) paid,COALESCE(SUM(CASE WHEN kind='Refund' THEN amount ELSE 0 END),0) refunded FROM order_financial_records WHERE order_id=? AND status='Completed' AND id<>?",
-    [order.id, excludeId],
+    `SELECT
+      COALESCE(SUM(CASE WHEN kind='Payment' AND status='Completed' THEN amount ELSE 0 END),0) paid,
+      COALESCE(SUM(CASE WHEN kind='Refund' AND status IN ('Pending','Completed') THEN amount ELSE 0 END),0) refunded
+     FROM (
+       SELECT kind,status,amount FROM order_financial_records WHERE order_id=? AND id<>?
+       UNION ALL
+       SELECT t.kind,t.status,t.amount
+       FROM cashfree_payment_transactions t
+       JOIN cashfree_payment_attempts a ON a.id=t.attempt_id
+       WHERE t.order_id=? AND a.payment_environment='production'
+     ) verified_history`,
+    [order.id, excludeId, order.id],
   );
   const paid = minorUnits(totals.paid),
     refunded = minorUnits(totals.refunded),

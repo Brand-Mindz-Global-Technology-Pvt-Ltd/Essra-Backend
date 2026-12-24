@@ -13,6 +13,7 @@ import { enquiryRouter } from './enquiry.routes.js';
 import { adminBlogRouter } from './blog.routes.js';
 import { adminPaymentRouter } from './payment.routes.js';
 import { adminRecipeRouter } from './recipe.routes.js';
+import { publicOrderNumber } from '../orderNumber.js';
 
 const paging = z.object({
   page: z.coerce.number().int().min(1).max(100000).default(1),
@@ -50,8 +51,8 @@ export function adminRouter(pool, config, authenticate) {
     );
     const conditions = ["COALESCE(o.payment_environment,'production')<>'sandbox'", "LOWER(COALESCE(o.payment_status,''))<>'test_paid'"], params = [];
     if (search) {
-      conditions.push("(LOCATE(?,o.order_number)>0 OR LOCATE(?,u.name)>0 OR LOCATE(?,u.email)>0)");
-      params.push(search, search, search);
+      conditions.push("(LOCATE(?,CONCAT('ESSRA-',LPAD(o.public_order_number,6,'0')))>0 OR LOCATE(?,o.order_number)>0 OR LOCATE(?,u.name)>0 OR LOCATE(?,u.email)>0)");
+      params.push(search, search, search, search);
     }
     if (status) {
       conditions.push("o.status=?");
@@ -62,14 +63,14 @@ export function adminRouter(pool, config, authenticate) {
     const source = "FROM account_orders o JOIN users u ON u.id=o.user_id";
     const [[count]] = await pool.execute(`SELECT COUNT(*) total ${source}${where}`, params);
     const [rows] = await pool.execute(
-      `SELECT o.id,o.order_number,o.total,o.currency,o.created_at,o.status,o.order_channel,o.payment_status,o.payment_method,o.payment_environment,u.name customer ${source}${where} ORDER BY o.created_at DESC,o.id DESC LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`,
+      `SELECT o.id,o.order_number,o.public_order_number,o.total,o.currency,o.created_at,o.status,o.order_channel,o.payment_status,o.payment_method,o.payment_environment,u.name customer ${source}${where} ORDER BY o.created_at DESC,o.id DESC LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`,
       params,
     );
     const [statuses] = await pool.execute("SELECT DISTINCT status FROM account_orders WHERE COALESCE(payment_environment,'production')<>'sandbox' AND LOWER(COALESCE(payment_status,''))<>'test_paid' ORDER BY status");
     return ok(res, {
       items: rows.map(row => ({
         id: row.id,
-        number: row.order_number,
+        number: publicOrderNumber(row.public_order_number, row.order_number),
         ...orderChannelDetails(row.order_channel),
         customer: row.customer,
         total: Number(row.total),
@@ -118,7 +119,7 @@ export function adminRouter(pool, config, authenticate) {
         )
       : [[]];
     const [recent] = await pool.execute(
-      "SELECT o.id,o.order_number,o.created_at,o.total,o.currency,o.status,u.name customer FROM account_orders o JOIN users u ON u.id=o.user_id ORDER BY o.created_at DESC,o.id DESC LIMIT 5",
+      "SELECT o.id,o.order_number,o.public_order_number,o.created_at,o.total,o.currency,o.status,u.name customer FROM account_orders o JOIN users u ON u.id=o.user_id ORDER BY o.created_at DESC,o.id DESC LIMIT 5",
     );
     return ok(res, {
       currency,
@@ -140,7 +141,7 @@ export function adminRouter(pool, config, authenticate) {
         revenue: Number(row.revenue),
       })),
       recentOrders: recent.map((row) => ({
-        id: row.order_number,
+        id: publicOrderNumber(row.public_order_number, row.order_number),
         customer: row.customer,
         date: new Date(row.created_at).toISOString().slice(0, 10),
         amount: Number(row.total),
