@@ -9,7 +9,7 @@ import { customerTypeForSource, customerCode } from "../customerRegistration.js"
 const filters = z.object({
   search: z.string().trim().max(100).default(""),
   status: z.enum(["", "Active", "Inactive"]).default(""),
-  customerType: z.enum(["", "Online", "Offline", "Unverified"]).default(""),
+  customerType: z.enum(["", "B2B", "B2C", "Unverified"]).default(""),
   registrationSource: z
     .enum(["", "Website", "Admin", "Unverified"])
     .default(""),
@@ -54,19 +54,18 @@ export function customerWhere(query) {
     clauses.push("u.active=?");
     values.push(query.status === "Active" ? 1 : 0);
   }
-  for (const source of [
-    query.registrationSource,
-    query.customerType === "Online"
-      ? "Website"
-      : query.customerType === "Offline"
-        ? "Admin"
-        : query.customerType,
-  ]) {
-    if (!source) continue;
-    if (source === "Unverified") clauses.push("u.registration_source IS NULL");
+  if (query.registrationSource) {
+    if (query.registrationSource === "Unverified") clauses.push("u.registration_source IS NULL");
     else {
       clauses.push("u.registration_source=?");
-      values.push(source);
+      values.push(query.registrationSource);
+    }
+  }
+  if (query.customerType) {
+    if (query.customerType === "Unverified") clauses.push("u.customer_type IS NULL");
+    else {
+      clauses.push("u.customer_type=?");
+      values.push(query.customerType);
     }
   }
   return {
@@ -77,7 +76,7 @@ export function customerWhere(query) {
 
 async function customers(db, where, limit, offset) {
   const [rows] = await db.execute(
-    `SELECT u.id,CAST(u.customer_number AS CHAR) customer_number,u.name,u.email,u.phone,u.active,u.created_at,u.registration_source FROM users u${where.sql} ORDER BY u.created_at DESC,u.id LIMIT ${limit} OFFSET ${offset}`,
+    `SELECT u.id,CAST(u.customer_number AS CHAR) customer_number,u.name,u.email,u.phone,u.active,u.created_at,u.registration_source,u.customer_type FROM users u${where.sql} ORDER BY u.created_at DESC,u.id LIMIT ${limit} OFFSET ${offset}`,
     where.values,
   );
   if (!rows.length) return [];
@@ -91,7 +90,7 @@ async function customers(db, where, limit, offset) {
       phone: row.phone,
       email: row.email,
       registrationSource: row.registration_source || null,
-      customerType: customerTypeForSource(row.registration_source),
+      customerType: customerTypeForSource(row.registration_source, row.customer_type),
       totalOrders:summary.totalOrders,lastOrderAt:summary.lastOrderAt,purchaseTotals:summary.purchaseTotals,unknownPaymentOrders:summary.unknownPaymentOrders,
       createdAt: row.created_at,
       status: row.active ? "Active" : "Inactive",
@@ -186,7 +185,7 @@ export function customerRouter(pool) {
       page: query.page,
       pageSize: query.pageSize,
       statuses: ["Active", "Inactive"],
-      customerTypes: ["Online", "Offline", "Unverified"],
+      customerTypes: ["B2B", "B2C", "Unverified"],
       registrationSources: ["Website", "Admin", "Unverified"],
       capabilities: {
         create: true,

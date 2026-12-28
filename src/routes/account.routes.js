@@ -102,12 +102,12 @@ export function accountRouter(pool, authenticate, config={}, sms) {
   });
   router.get("/", async (req, res) => {
     const [[users], [addresses]] = await Promise.all([
-      pool.execute("SELECT id,customer_number,name,username,email,phone,registration_source,active,created_at,avatar_data,avatar_mime FROM users WHERE id=?", [req.user.id]),
+      pool.execute("SELECT id,customer_number,name,username,email,phone,registration_source,customer_type,active,created_at,avatar_data,avatar_mime FROM users WHERE id=?", [req.user.id]),
       pool.execute("SELECT * FROM user_addresses WHERE user_id=? ORDER BY is_default DESC,created_at,id", [req.user.id]),
     ]);
     const user = users[0];
     if (!user) fail(404, "NOT_FOUND", "Account not found.");
-    return ok(res, { user: { id: user.id, customerCode:customerCode(user.customer_number),registrationSource:user.registration_source||null,customerType:customerTypeForSource(user.registration_source),status:user.active?'Active':'Inactive', name: user.name, username: user.username, email: user.email, phone: user.phone, createdAt: user.created_at, avatar: user.avatar_data && user.avatar_mime === "image/jpeg" ? `data:image/jpeg;base64,${user.avatar_data.toString("base64")}` : null }, addresses: addresses.map(publicAddress) });
+    return ok(res, { user: { id: user.id, customerCode:customerCode(user.customer_number),registrationSource:user.registration_source||null,customerType:customerTypeForSource(user.registration_source,user.customer_type),status:user.active?'Active':'Inactive', name: user.name, username: user.username, email: user.email, phone: user.phone, createdAt: user.created_at, avatar: user.avatar_data && user.avatar_mime === "image/jpeg" ? `data:image/jpeg;base64,${user.avatar_data.toString("base64")}` : null }, addresses: addresses.map(publicAddress) });
   });
   router.get('/summary', async (req,res) => {
     const summary=(await customerPurchases(pool,[req.user.id])).get(req.user.id);

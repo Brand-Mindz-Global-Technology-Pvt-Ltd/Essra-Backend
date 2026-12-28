@@ -239,14 +239,14 @@ export function authRouter(pool, config, authenticate, mailer, { verifyGoogleTok
         active: true,
       };
       await connection.execute(
-        "INSERT INTO users(id,name,username,email,google_sub,email_verified_at,registration_source,phone,phone_e164,phone_country) VALUES(?,?,?,?,?,UTC_TIMESTAMP(),?,?,?,?)",
+        "INSERT INTO users(id,name,username,email,google_sub,email_verified_at,registration_source,customer_type,phone,phone_e164,phone_country) VALUES(?,?,?,?,?,UTC_TIMESTAMP(),?,?,?,?,?)",
         [
           created.id,
           created.name,
           created.username,
           created.email,
           payload.sub,
-          customerRegistrationFor('website').registrationSource, mobile.number,mobile.number,mobile.country,
+          customerRegistrationFor('website').registrationSource, customerRegistrationFor('website').customerType, mobile.number,mobile.number,mobile.country,
         ],
       );
       await connection.execute("INSERT INTO customer_consents(id,user_id,policy_version,accepted_at,method) VALUES(?,?,?,UTC_TIMESTAMP(),'Google')",[randomUUID(),created.id,'terms-privacy-2026-12']);

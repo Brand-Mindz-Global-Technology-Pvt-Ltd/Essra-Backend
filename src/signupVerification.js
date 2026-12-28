@@ -79,7 +79,7 @@ export function createSignupVerification(pool,config,mailer){
         const [conflicts]=await connection.execute('SELECT id FROM users WHERE email=? OR username=? OR phone_e164=? FOR UPDATE',[row.email,row.username,normalized.number]);
         if(conflicts.length){await connection.execute('DELETE FROM signup_verifications WHERE id=?',[challengeId]);return {status:409,code:'REGISTRATION_UNAVAILABLE',message:'These details cannot be used for a new account. Please sign in or contact support.'};}
         Object.assign(user,{name:row.name,email:row.email,username:row.username,phone:normalized.number});
-        await connection.execute("INSERT INTO users(id,name,username,email,phone,password_hash,email_verified_at,registration_source,phone_e164,phone_country) VALUES(?,?,?,?,?,?,UTC_TIMESTAMP(),?,?,?)",[user.id,row.name,row.username,row.email,normalized.number,row.password_hash,customerRegistrationFor('website').registrationSource,normalized.number,normalized.country]);
+        await connection.execute("INSERT INTO users(id,name,username,email,phone,password_hash,email_verified_at,registration_source,customer_type,phone_e164,phone_country) VALUES(?,?,?,?,?,?,UTC_TIMESTAMP(),?,?,?,?)",[user.id,row.name,row.username,row.email,normalized.number,row.password_hash,customerRegistrationFor('website').registrationSource,customerRegistrationFor('website').customerType,normalized.number,normalized.country]);
       }
       if(row.consent_at&&row.consent_version)await connection.execute("INSERT INTO customer_consents(id,user_id,policy_version,accepted_at,method) VALUES(?,?,?,?,'EmailOTP')",[randomUUID(),user.id,row.consent_version,row.consent_at]);
       await connection.execute("DELETE FROM signup_verifications WHERE id=?",[challengeId]);

@@ -39,7 +39,7 @@ const basicDto = (row) => ({
   email: row.email,
   status: row.active ? "Active" : "Inactive",
   registrationSource: row.registration_source,
-  customerType: customerTypeForSource(row.registration_source),
+  customerType: customerTypeForSource(row.registration_source, row.customer_type),
 });
 async function lockedCustomer(connection, id, revision) {
   const [rows] = await connection.execute(
@@ -150,7 +150,7 @@ export function customerEditingRouter(pool) {
     );
     const number = normalizedOrFail(query.phone, query.country).number;
     const [rows] = await pool.execute(
-      "SELECT id,customer_number,name,phone,email,active,registration_source FROM users WHERE phone_e164=? AND id<>?",
+      "SELECT id,customer_number,name,phone,email,active,registration_source,customer_type FROM users WHERE phone_e164=? AND id<>?",
       [number, query.excludeId || ""],
     );
     return ok(res, {
@@ -221,7 +221,7 @@ export function customerEditingRouter(pool) {
         if (old) {
           const notesChanged = (old.internal_notes || "") !== input.notes;
           await connection.execute(
-            "UPDATE users SET name=?,phone=?,phone_e164=?,phone_country=?,email=?,alternate_phone=?,active=?,internal_notes=?,updated_by=?,notes_updated_by=IF(?, ?,notes_updated_by),notes_updated_at=IF(?,UTC_TIMESTAMP(),notes_updated_at),customer_revision=customer_revision+1 WHERE id=?",
+            "UPDATE users SET name=?,phone=?,phone_e164=?,phone_country=?,email=?,alternate_phone=?,customer_type=?,active=?,internal_notes=?,updated_by=?,notes_updated_by=IF(?, ?,notes_updated_by),notes_updated_at=IF(?,UTC_TIMESTAMP(),notes_updated_at),customer_revision=customer_revision+1 WHERE id=?",
             [
               input.name,
               phone.number,
@@ -229,6 +229,7 @@ export function customerEditingRouter(pool) {
               phone.country,
               input.email,
               alternate,
+              input.customerType ?? old.customer_type,
               input.status === "Active",
               input.notes,
               req.admin.id,
@@ -253,7 +254,7 @@ export function customerEditingRouter(pool) {
             );
         } else {
           await connection.execute(
-            "INSERT INTO users(id,name,phone,phone_e164,phone_country,email,alternate_phone,active,registration_source,internal_notes,created_by,updated_by,notes_updated_by,notes_updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,IF(?,UTC_TIMESTAMP(),NULL))",
+            "INSERT INTO users(id,name,phone,phone_e164,phone_country,email,alternate_phone,active,registration_source,customer_type,internal_notes,created_by,updated_by,notes_updated_by,notes_updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,IF(?,UTC_TIMESTAMP(),NULL))",
             [
               id,
               input.name,
@@ -264,6 +265,7 @@ export function customerEditingRouter(pool) {
               alternate,
               input.status === "Active",
               customerRegistrationFor("admin").registrationSource,
+              input.customerType ?? customerRegistrationFor("admin").customerType,
               input.notes,
               req.admin.id,
               req.admin.id,

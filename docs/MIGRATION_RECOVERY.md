@@ -164,3 +164,114 @@ Open Edit in StrictMode and verify one detail request; retry a failed request an
 switch records while a prior response is pending. Check desktop/mobile layouts and
 native PDF print preview. External Google consent and native printer behavior remain
 manual browser checks; no production smoke test is authorized during local QA.
+
+## Recovery for 035_customer_type.sql
+
+This migration stopped because `users.customer_type` already exists. The failed
+`ALTER TABLE` can leave the column in place without adding the check constraint
+or applying the backfill. Do not drop the column, edit migration 035, or delete
+its attempt marker just to unblock the runner. First confirm phpMyAdmin is
+connected to the same database configured in the backend `.env`.
+
+Run these read-only checks:
+
+```sql
+SHOW CREATE TABLE users;
+
+SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, DATA_TYPE, COLUMN_TYPE,
+       IS_NULLABLE, COLUMN_DEFAULT, ORDINAL_POSITION
+FROM information_schema.COLUMNS
+WHERE TABLE_SCHEMA = DATABASE()
+  AND TABLE_NAME = 'users'
+  AND COLUMN_NAME IN ('registration_source', 'customer_type')
+ORDER BY ORDINAL_POSITION;
+
+SELECT tc.CONSTRAINT_NAME, cc.CHECK_CLAUSE
+FROM information_schema.TABLE_CONSTRAINTS AS tc
+JOIN information_schema.CHECK_CONSTRAINTS AS cc
+  ON cc.CONSTRAINT_SCHEMA = tc.CONSTRAINT_SCHEMA
+ AND cc.CONSTRAINT_NAME = tc.CONSTRAINT_NAME
+WHERE tc.CONSTRAINT_SCHEMA = DATABASE()
+  AND tc.TABLE_NAME = 'users'
+  AND tc.CONSTRAINT_TYPE = 'CHECK';
+
+SELECT registration_source, customer_type, COUNT(*) AS row_count
+FROM users
+GROUP BY registration_source, customer_type
+ORDER BY registration_source, customer_type;
+
+SELECT name, checksum FROM schema_migration_attempts
+WHERE name = '035_customer_type.sql';
+
+SELECT name, checksum FROM schema_migrations
+WHERE name = '035_customer_type.sql';
+```
+
+The immutable migration checksum is:
+
+```text
+f89b99891bd5e9910b5e5aee57a1995bb0ac22713fc7f676564f11e2fbff6fea
+```
+
+Proceed only if the attempt row has exactly that checksum, there is no ledger
+row for 035, `customer_type` is nullable `VARCHAR(3)` immediately after
+`registration_source`, and every existing value is NULL, `B2B`, or `B2C`. If
+any condition differs, stop and inspect the actual source of the column and
+data before changing anything.
+
+If the column is correct but the check constraint is missing, add it only after
+the value check above succeeds:
+
+```sql
+ALTER TABLE users
+  ADD CONSTRAINT customer_type_valid
+  CHECK (customer_type IS NULL OR customer_type IN ('B2B', 'B2C'));
+```
+
+If the check already exists, verify its clause permits only NULL, `B2B`, and
+`B2C`; do not add a duplicate constraint. Then fill only unset values so any
+valid admin choices already stored are preserved:
+
+```sql
+UPDATE users
+SET customer_type = CASE registration_source
+  WHEN 'Website' THEN 'B2C'
+  WHEN 'Admin' THEN 'B2B'
+  ELSE NULL
+END
+WHERE customer_type IS NULL;
+```
+
+After verifying the schema and backfill, reconcile the runner metadata with the
+original checksum. This does not rerun migration DDL:
+
+```sql
+START TRANSACTION;
+
+INSERT INTO schema_migrations (name, checksum)
+SELECT a.name, a.checksum
+FROM schema_migration_attempts AS a
+WHERE a.name = '035_customer_type.sql'
+  AND a.checksum = 'f89b99891bd5e9910b5e5aee57a1995bb0ac22713fc7f676564f11e2fbff6fea'
+  AND NOT EXISTS (
+    SELECT 1 FROM schema_migrations AS m WHERE m.name = a.name
+  );
+
+DELETE FROM schema_migration_attempts
+WHERE name = '035_customer_type.sql'
+  AND checksum = 'f89b99891bd5e9910b5e5aee57a1995bb0ac22713fc7f676564f11e2fbff6fea'
+  AND EXISTS (
+    SELECT 1 FROM schema_migrations AS m
+    WHERE m.name = '035_customer_type.sql'
+      AND m.checksum = schema_migration_attempts.checksum
+  );
+
+COMMIT;
+```
+
+Finally run `npm run db:status`; it should report 035 applied and no pending
+migrations. If the insert affects zero rows or either ledger/checksum differs,
+stop and review the results instead of deleting another marker or rerunning the
+migration. Since MySQL/MariaDB DDL commits implicitly, take a fresh backup and
+follow the production recovery approval process before applying any repair to a
+production database.

@@ -59,6 +59,10 @@ export const customerInput = z
         .nullable(),
     ),
     alternatePhone: optionalText(30),
+    customerType: z.preprocess(
+      (value) => (value === "" ? null : value),
+      z.enum(["B2B", "B2C"]).nullable(),
+    ).optional(),
     status: z.enum(["Active", "Inactive"]).default("Active"),
     notes: optionalText(10000),
     addresses: z
