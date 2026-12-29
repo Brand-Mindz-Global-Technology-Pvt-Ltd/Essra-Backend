@@ -63,7 +63,26 @@ export function adminRouter(pool, config, authenticate) {
     const source = "FROM account_orders o JOIN users u ON u.id=o.user_id";
     const [[count]] = await pool.execute(`SELECT COUNT(*) total ${source}${where}`, params);
     const [rows] = await pool.execute(
-      `SELECT o.id,o.order_number,o.public_order_number,o.total,o.currency,o.created_at,o.status,o.order_channel,o.payment_status,o.payment_method,o.payment_environment,u.name customer ${source}${where} ORDER BY o.created_at DESC,o.id DESC LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`,
+      `SELECT o.id,o.order_number,o.public_order_number,o.total,o.currency,o.created_at,o.status,o.order_channel,
+              CASE
+                WHEN finance.paid>0 AND finance.refunded>=finance.paid THEN 'refunded'
+                WHEN finance.refunded>0 THEN 'partially_refunded'
+                ELSE o.payment_status
+              END payment_status,
+              o.payment_method,o.payment_environment,u.name customer
+       ${source}
+       LEFT JOIN (
+         SELECT order_id,
+                SUM(CASE WHEN kind='Payment' AND status='Completed' THEN amount ELSE 0 END) paid,
+                SUM(CASE WHEN kind='Refund' AND status='Completed' THEN amount ELSE 0 END) refunded
+         FROM (
+           SELECT order_id,kind,status,amount FROM cashfree_payment_transactions
+           UNION ALL
+           SELECT order_id,kind,status,amount FROM order_financial_records
+         ) verified_transactions
+         GROUP BY order_id
+       ) finance ON finance.order_id=o.id
+       ${where} ORDER BY o.created_at DESC,o.id DESC LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`,
       params,
     );
     const [statuses] = await pool.execute("SELECT DISTINCT status FROM account_orders WHERE COALESCE(payment_environment,'production')<>'sandbox' AND LOWER(COALESCE(payment_status,''))<>'test_paid' ORDER BY status");

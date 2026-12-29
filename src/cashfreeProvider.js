@@ -49,6 +49,7 @@ export function createCashfreeProvider(config, fetchImpl = (...args) => fetch(..
     createOrder: (body, idempotencyKey) => request('POST', '/orders', { body, idempotencyKey }),
     getOrder: (providerOrderId) => request('GET', `/orders/${encodeURIComponent(providerOrderId)}`),
     getPayments: (providerOrderId) => request('GET', `/orders/${encodeURIComponent(providerOrderId)}/payments`),
+    listRefunds: (providerOrderId) => request('GET', `/orders/${encodeURIComponent(providerOrderId)}/refunds`),
     createRefund: (providerOrderId, body, idempotencyKey) => request('POST', `/orders/${encodeURIComponent(providerOrderId)}/refunds`, { body, idempotencyKey }),
     getRefund: (providerOrderId, refundId) => request('GET', `/orders/${encodeURIComponent(providerOrderId)}/refunds/${encodeURIComponent(refundId)}`),
     verifyWebhook(signature, timestamp, rawBody) {

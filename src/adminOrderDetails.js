@@ -16,6 +16,38 @@ export async function adminOrderDetails(pool, id, customerId) {
     [id],
   );
   const [productIssues]=await pool.execute('SELECT id,item_id itemId,issue_type issueType,description,created_at createdAt FROM customer_product_issues WHERE order_id=? ORDER BY created_at,id',[id]);
+  const [cashfreeTransactions] = await pool.execute(
+    `SELECT t.id,t.attempt_id attemptId,t.provider_reference reference,t.kind,t.status,t.amount,t.currency,t.transaction_at transactionAt,'Cashfree' source
+     FROM cashfree_payment_transactions t
+     JOIN cashfree_payment_attempts a ON a.id=t.attempt_id
+     WHERE t.order_id=? AND a.payment_environment<>'sandbox'
+     UNION ALL
+     SELECT f.id,NULL attemptId,f.reference,f.kind,f.status,f.amount,f.currency,f.transaction_at,'AdminVerified' source
+     FROM order_financial_records f WHERE f.order_id=?
+     ORDER BY transactionAt,id`,
+    [id, id],
+  );
+  const refundRecords = cashfreeTransactions
+    .filter((record) => record.kind === 'Refund')
+    .map((record) => ({ ...record, amount: String(record.amount) }));
+  const paymentAttempts = [...new Set(cashfreeTransactions
+    .filter((record) => record.source === 'Cashfree')
+    .map((record) => record.attemptId))];
+  const grossPaid = cashfreeTransactions
+    .filter((record) => record.kind === 'Payment' && record.status === 'Completed')
+    .reduce((sum, record) => sum + Number(record.amount), 0);
+  const refundedAmount = refundRecords
+    .filter((record) => record.status === 'Completed')
+    .reduce((sum, record) => sum + Number(record.amount), 0);
+  const pendingRefundAmount = refundRecords
+    .filter((record) => record.status === 'Pending')
+    .reduce((sum, record) => sum + Number(record.amount), 0);
+  const effectivePaymentStatus =
+    refundedAmount > 0 && grossPaid > 0 && refundedAmount >= grossPaid
+      ? 'refunded'
+      : refundedAmount > 0
+        ? 'partially_refunded'
+        : row.payment_status;
   const legacy =
     typeof row.items === "string" ? JSON.parse(row.items) : row.items;
   return {
@@ -37,7 +69,11 @@ export async function adminOrderDetails(pool, id, customerId) {
     shipping: row.shipping_amount == null ? null : Number(row.shipping_amount),
     tax: row.tax_amount == null ? null : Number(row.tax_amount),
     discount: row.discount_amount == null ? null : Number(row.discount_amount),
-    paymentStatus: row.payment_status,
+    paymentStatus: effectivePaymentStatus,
+    paymentAttempts,
+    refundRecords,
+    refundedAmount: refundedAmount.toFixed(2),
+    pendingRefundAmount: pendingRefundAmount.toFixed(2),
     paymentMethod: row.payment_method,
     shippingAddress:
       typeof row.shipping_address === "string"
