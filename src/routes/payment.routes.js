@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { parse, ok, fail } from '../http.js';
 import { transaction } from '../db.js';
 import { minorUnits, decimalAmount } from '../financialAmounts.js';
-import { createCashfreeProvider } from '../cashfreeProvider.js';
+import { CashfreeError, createCashfreeProvider } from '../cashfreeProvider.js';
 import { cashfreeCustomerPaymentUnavailableReason, cashfreeCustomerPaymentsAvailableFor } from '../config.js';
 import { publicOrderNumber } from '../orderNumber.js';
 
@@ -634,6 +634,69 @@ export function customerPaymentRouter(
   return router;
 }
 
+const mapRefundGatewayStatus = (gatewayResponse) => {
+  const rawStatus = String(gatewayResponse?.refund_status || "").toUpperCase();
+  if (rawStatus === "SUCCESS") return { rawStatus, nextStatus: "Completed" };
+  if (["CANCELLED", "FAILED", "REJECTED"].includes(rawStatus)) {
+    return { rawStatus, nextStatus: "Failed" };
+  }
+  return { rawStatus, nextStatus: "Pending" };
+};
+
+async function syncOrderRefundState(
+  pool,
+  { refundId, orderId, fallbackRef, gatewayResponse },
+) {
+  const { rawStatus, nextStatus } = mapRefundGatewayStatus(gatewayResponse);
+  // Keep merchant refund_id while Pending so GET /orders/:orderId/refunds/:refundId stays queryable.
+  const providerReference =
+    nextStatus === "Pending"
+      ? String(fallbackRef).slice(0, 100)
+      : String(
+          gatewayResponse?.cf_refund_id ||
+            gatewayResponse?.refund_id ||
+            fallbackRef,
+        ).slice(0, 100);
+  const txTime = gatewayResponse?.processed_at || gatewayResponse?.created_at;
+  const transactionAt =
+    txTime && Number.isFinite(Date.parse(txTime)) ? new Date(txTime) : new Date();
+
+  await transaction(pool, async (db) => {
+    await db.execute(
+      "UPDATE cashfree_payment_transactions SET status=?,provider_reference=?,transaction_at=? WHERE id=?",
+      [nextStatus, providerReference, transactionAt, refundId],
+    );
+    if (nextStatus === "Completed") {
+      const [[orderTotals]] = await db.execute(
+        `SELECT
+           COALESCE(SUM(CASE WHEN kind='Payment' AND status='Completed' THEN amount ELSE 0 END),0) paid,
+           COALESCE(SUM(CASE WHEN kind='Refund' AND status='Completed' THEN amount ELSE 0 END),0) refunded
+         FROM (
+           SELECT kind,status,amount FROM cashfree_payment_transactions WHERE order_id=?
+           UNION ALL
+           SELECT kind,status,amount FROM order_financial_records WHERE order_id=?
+         ) t`,
+        [orderId, orderId],
+      );
+      const totalPaid = amountCents(orderTotals.paid);
+      const totalRefunded = amountCents(orderTotals.refunded);
+      if (totalPaid > 0n && totalRefunded >= totalPaid) {
+        await db.execute(
+          "UPDATE account_orders SET payment_status='refunded' WHERE id=?",
+          [orderId],
+        );
+      } else if (totalRefunded > 0n) {
+        await db.execute(
+          "UPDATE account_orders SET payment_status='partially_refunded' WHERE id=?",
+          [orderId],
+        );
+      }
+    }
+  });
+
+  return { rawStatus, nextStatus, providerReference, transactionAt };
+}
+
 export function cashfreeWebhookRouter(
   pool,
   config,
@@ -650,22 +713,30 @@ export function cashfreeWebhookRouter(
     if (!provider.verifyWebhook(signature, timestamp, req.rawBody))
       fail(401, "WEBHOOK_SIGNATURE_INVALID", "Invalid payment notification.");
     const body = req.body;
-    const providerOrderId = body?.data?.order?.order_id || body?.data?.order_id;
-    const providerPaymentId =
-      body?.data?.payment?.cf_payment_id || body?.data?.cf_payment_id;
+    const refundData = body?.data?.refund;
     const eventType = String(body?.type || body?.event || "UNKNOWN").slice(
       0,
       80,
     );
+    const isRefundWebhook =
+      eventType === "REFUND_STATUS_WEBHOOK" || Boolean(refundData);
+    const providerOrderId =
+      body?.data?.order?.order_id || refundData?.order_id || body?.data?.order_id;
+    const providerPaymentId =
+      body?.data?.payment?.cf_payment_id ||
+      refundData?.cf_payment_id ||
+      refundData?.cf_refund_id ||
+      body?.data?.cf_payment_id;
     if (
       !providerOrderId ||
       !/^[a-zA-Z0-9_-]{1,100}$/.test(String(providerOrderId))
     )
       fail(400, "WEBHOOK_INVALID", "Payment notification is invalid.");
+    const eventFingerprint = isRefundWebhook
+      ? `${providerOrderId}|${refundData?.refund_id || providerPaymentId || ""}|${eventType}|${refundData?.refund_status || ""}`
+      : `${providerOrderId}|${providerPaymentId || ""}|${eventType}|${body?.data?.payment?.payment_status || ""}`;
     const eventKey = createHash("sha256")
-      .update(
-        `${providerOrderId}|${providerPaymentId || ""}|${eventType}|${body?.data?.payment?.payment_status || ""}`,
-      )
+      .update(eventFingerprint)
       .digest("hex");
     const eventTable = "cashfree_webhook_events";
     const eventSql = `INSERT INTO cashfree_webhook_events(event_key,event_type,provider_order_id,provider_payment_id,status) VALUES(?,?,?,?, 'Received') ON DUPLICATE KEY UPDATE event_key=event_key`;
@@ -690,19 +761,45 @@ export function cashfreeWebhookRouter(
       );
       if (!attempts.length)
         fail(404, "PAYMENT_NOT_FOUND", "Payment attempt not found.");
-      const [orders] = await pool.execute(
-        "SELECT user_id FROM account_orders WHERE id=?",
-        [attempts[0].order_id],
-      );
-      if (!orders.length) fail(404, "ORDER_NOT_FOUND", "Order not found.");
-      await verifyAttempt(
-        pool,
-        config,
-        provider,
-        attempts[0].order_id,
-        orders[0].user_id,
-        attempts[0].id,
-      );
+      if (isRefundWebhook) {
+        const merchantRefundId = String(refundData?.refund_id || "").trim();
+        if (!merchantRefundId)
+          fail(400, "WEBHOOK_INVALID", "Refund notification is invalid.");
+        const [refundRows] = await pool.execute(
+          "SELECT id,order_id,provider_reference FROM cashfree_payment_transactions WHERE attempt_id=? AND kind='Refund' AND provider_reference IN (?,?) LIMIT 1",
+          [
+            attempts[0].id,
+            merchantRefundId.slice(0, 100),
+            String(refundData?.cf_refund_id || merchantRefundId).slice(0, 100),
+          ],
+        );
+        if (refundRows.length) {
+          const verifiedRefund = await provider.getRefund(
+            String(providerOrderId),
+            merchantRefundId,
+          );
+          await syncOrderRefundState(pool, {
+            refundId: refundRows[0].id,
+            orderId: refundRows[0].order_id,
+            fallbackRef: merchantRefundId,
+            gatewayResponse: verifiedRefund,
+          });
+        }
+      } else {
+        const [orders] = await pool.execute(
+          "SELECT user_id FROM account_orders WHERE id=?",
+          [attempts[0].order_id],
+        );
+        if (!orders.length) fail(404, "ORDER_NOT_FOUND", "Order not found.");
+        await verifyAttempt(
+          pool,
+          config,
+          provider,
+          attempts[0].order_id,
+          orders[0].user_id,
+          attempts[0].id,
+        );
+      }
       await pool.execute(
         `UPDATE ${eventTable} SET status='Processed',processed_at=UTC_TIMESTAMP() WHERE event_key=?`,
         [eventKey],
@@ -740,17 +837,46 @@ export function adminPaymentRouter(
     const clause = where.length ? ` WHERE ${where.join(' AND ')}` : '';
     const from = ' FROM cashfree_payment_attempts a JOIN account_orders o ON o.id=a.order_id JOIN users u ON u.id=o.user_id';
     const [[count]] = await pool.execute(`SELECT COUNT(*) total${from}${clause}`, values);
-    const [rows] = await pool.execute(`SELECT a.id paymentId,a.provider_order_id providerOrderId,a.cashfree_order_id cashfreeOrderId,a.payment_environment paymentEnvironment,a.status paymentStatus,a.payment_method paymentMethod,a.reconciliation_status reconciliationStatus,a.amount,a.currency,a.failure_reason failureReason,a.created_at transactionDate,o.id orderId,o.order_number legacyOrderNumber,o.public_order_number,o.status orderStatus,u.name customerName,u.email customerEmail,COALESCE((SELECT SUM(t.amount) FROM cashfree_payment_transactions t WHERE t.attempt_id=a.id AND t.kind='Payment' AND t.status='Completed'),0) grossPaid,COALESCE((SELECT SUM(t.amount) FROM cashfree_payment_transactions t WHERE t.attempt_id=a.id AND t.kind='Refund' AND t.status='Completed'),0) refunded${from}${clause} ORDER BY a.created_at DESC,a.id DESC LIMIT ${pageSize} OFFSET ${(page-1)*pageSize}`, values);
-    return ok(res, { items: rows.map((row) => ({ ...row, orderNumber: publicOrderNumber(row.public_order_number, row.legacyOrderNumber), testPayment: row.paymentEnvironment === 'sandbox', amount: String(row.amount), grossPaid: String(row.grossPaid), refunded: String(row.refunded), netPaid: (amountCents(row.grossPaid) - amountCents(row.refunded)).toString() })), total: Number(count.total), page, pageSize, refundsEnabled: config.CASHFREE_REFUNDS_ENABLED === 'true' });
+    const [rows] = await pool.execute(`SELECT a.id paymentId,a.provider_order_id providerOrderId,a.cashfree_order_id cashfreeOrderId,a.payment_environment paymentEnvironment,a.status paymentStatus,a.payment_method paymentMethod,a.reconciliation_status reconciliationStatus,a.amount,a.currency,a.failure_reason failureReason,a.created_at transactionDate,o.id orderId,o.order_number legacyOrderNumber,o.public_order_number,o.status orderStatus,u.name customerName,u.email customerEmail,COALESCE((SELECT SUM(t.amount) FROM cashfree_payment_transactions t WHERE t.attempt_id=a.id AND t.kind='Payment' AND t.status='Completed'),0) grossPaid,COALESCE((SELECT SUM(t.amount) FROM cashfree_payment_transactions t WHERE t.attempt_id=a.id AND t.kind='Refund' AND t.status='Completed'),0) refunded,COALESCE((SELECT SUM(t.amount) FROM cashfree_payment_transactions t WHERE t.attempt_id=a.id AND t.kind='Refund' AND t.status='Pending'),0) pendingRefunded${from}${clause} ORDER BY a.created_at DESC,a.id DESC LIMIT ${pageSize} OFFSET ${(page-1)*pageSize}`, values);
+    return ok(res, { items: rows.map((row) => ({ ...row, orderNumber: publicOrderNumber(row.public_order_number, row.legacyOrderNumber), testPayment: row.paymentEnvironment === 'sandbox', amount: String(row.amount), grossPaid: String(row.grossPaid), refunded: String(row.refunded), pendingRefunded: String(row.pendingRefunded ?? '0.00'), netPaid: (amountCents(row.grossPaid) - amountCents(row.refunded)).toString() })), total: Number(count.total), page, pageSize, refundsEnabled: config.CASHFREE_REFUNDS_ENABLED === 'true' });
   });
   router.get("/refunds/:refundId", async (req, res) => {
     const id = parse(uuid, req.params.refundId);
     const [rows] = await pool.execute(
-      "SELECT id,attempt_id attemptId,order_id orderId,provider_reference providerReference,status,amount,currency,transaction_at transactionAt FROM cashfree_payment_transactions WHERE id=? AND kind='Refund'",
+      "SELECT t.id,t.attempt_id attemptId,t.order_id orderId,t.provider_reference providerReference,t.status,t.amount,t.currency,t.transaction_at transactionAt,a.provider_order_id providerOrderId FROM cashfree_payment_transactions t JOIN cashfree_payment_attempts a ON a.id=t.attempt_id WHERE t.id=? AND t.kind='Refund'",
       [id],
     );
     if (!rows.length) fail(404, "REFUND_NOT_FOUND", "Refund not found.");
-    return ok(res, { ...rows[0], amount: String(rows[0].amount) });
+    let current = rows[0];
+    if (
+      current.status === "Pending" &&
+      config.cashfreeConfigured &&
+      /^rfnd_/.test(String(current.providerReference || "")) &&
+      current.providerOrderId
+    ) {
+      try {
+        const verified = await provider.getRefund(
+          current.providerOrderId,
+          current.providerReference,
+        );
+        const synced = await syncOrderRefundState(pool, {
+          refundId: current.id,
+          orderId: current.orderId,
+          fallbackRef: current.providerReference,
+          gatewayResponse: verified,
+        });
+        current = {
+          ...current,
+          status: synced.nextStatus,
+          providerReference: synced.providerReference,
+          transactionAt: synced.transactionAt,
+        };
+      } catch {
+        // Return last stored status if Cashfree is temporarily unreachable.
+      }
+    }
+    const { providerOrderId: _omit, ...refundView } = current;
+    return ok(res, { ...refundView, amount: String(refundView.amount) });
   });
   router.get("/:paymentId", async (req, res) => {
     const id = parse(uuid, req.params.paymentId);
@@ -929,40 +1055,25 @@ export function adminPaymentRouter(
       } else {
         await pool.execute("UPDATE cashfree_payment_transactions SET status='Failed' WHERE id=? AND status='Pending'", [reserved.refundId]).catch(() => {});
       }
+      if (error instanceof CashfreeError) {
+        const providerCode = safeReason(error.providerCode || 'CASHFREE_REQUEST_FAILED');
+        console.error(JSON.stringify({ level: 'error', event: 'cashfree_refund_failed', providerCode, status: error.status }));
+        if (error.providerCode === 'ip_not_whitelisted') {
+          fail(502, 'CASHFREE_IP_NOT_WHITELISTED', 'Cashfree blocked this refund because the server public IPv4 address is not whitelisted in Cashfree Payment Gateway > Developers > IP Whitelisting.');
+        }
+        if (error.status === 502) {
+          fail(502, 'CASHFREE_REFUND_REJECTED', `Cashfree rejected the refund request (${providerCode}).`);
+        }
+        fail(503, 'CASHFREE_REFUND_UNAVAILABLE', 'Cashfree could not confirm the refund right now. Check status before retrying.');
+      }
       throw error;
     }
 
-    const rawStatus = String(gatewayResponse?.refund_status || '').toUpperCase();
-    const nextStatus = rawStatus === 'SUCCESS' ? 'Completed' : ['CANCELLED', 'FAILED'].includes(rawStatus) ? 'Failed' : 'Pending';
-    const providerReference = String(gatewayResponse?.cf_refund_id || gatewayResponse?.refund_id || reserved.merchantRefundId).slice(0, 100);
-    const txTime = gatewayResponse?.processed_at || gatewayResponse?.created_at;
-    const transactionAt = txTime && Number.isFinite(Date.parse(txTime)) ? new Date(txTime) : new Date();
-
-    await transaction(pool, async (db) => {
-      await db.execute(
-        'UPDATE cashfree_payment_transactions SET status=?,provider_reference=?,transaction_at=? WHERE id=?',
-        [nextStatus, providerReference, transactionAt, reserved.refundId],
-      );
-      if (nextStatus === 'Completed') {
-        const [[orderTotals]] = await db.execute(
-          `SELECT
-             COALESCE(SUM(CASE WHEN kind='Payment' AND status='Completed' THEN amount ELSE 0 END),0) paid,
-             COALESCE(SUM(CASE WHEN kind='Refund' AND status='Completed' THEN amount ELSE 0 END),0) refunded
-           FROM (
-             SELECT kind,status,amount FROM cashfree_payment_transactions WHERE order_id=?
-             UNION ALL
-             SELECT kind,status,amount FROM order_financial_records WHERE order_id=?
-           ) t`,
-          [reserved.orderId, reserved.orderId],
-        );
-        const totalPaid = amountCents(orderTotals.paid);
-        const totalRefunded = amountCents(orderTotals.refunded);
-        if (totalPaid > 0n && totalRefunded >= totalPaid) {
-          await db.execute("UPDATE account_orders SET payment_status='refunded' WHERE id=?", [reserved.orderId]);
-        } else if (totalRefunded > 0n) {
-          await db.execute("UPDATE account_orders SET payment_status='partially_refunded' WHERE id=?", [reserved.orderId]);
-        }
-      }
+    const { rawStatus, nextStatus, providerReference } = await syncOrderRefundState(pool, {
+      refundId: reserved.refundId,
+      orderId: reserved.orderId,
+      fallbackRef: reserved.merchantRefundId,
+      gatewayResponse,
     });
 
     return ok(

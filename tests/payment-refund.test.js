@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
 import express from 'express';
-import { adminPaymentRouter } from '../src/routes/payment.routes.js';
+import { adminPaymentRouter, cashfreeWebhookRouter } from '../src/routes/payment.routes.js';
 import { CashfreeError } from '../src/cashfreeProvider.js';
 import { errorHandler } from '../src/http.js';
 
@@ -171,5 +172,131 @@ test('adminPaymentRouter gates refunds on CASHFREE_REFUNDS_ENABLED and processes
     assert.equal(gatewayCalls[1].body.refund_amount, 400);
     assert.equal(gatewayCalls[1].body.refund_note, 'Customer return');
     assert.ok(pool.queries.some((q) => q.sql.includes("UPDATE account_orders SET payment_status='refunded'")));
+  }
+
+  // 3. IP whitelist rejection returns clear actionable message + Pending refund syncs via webhook & GET /refunds/:refundId
+  {
+    const pool = createPoolMock({ paid: '500.00', refunded: '0.00' });
+    const origExec = pool.execute;
+    const webhookSecret = 'test-webhook-secret';
+    let currentStatus = 'Pending';
+    let currentRef = 'rfnd_pending_1';
+    const syncedExec = async (sql, params = []) => {
+      if (sql.includes("FROM cashfree_payment_transactions") && sql.includes("WHERE id=? AND kind='Refund'") || (sql.includes("FROM cashfree_payment_transactions t") && sql.includes("t.id=? AND t.kind='Refund'"))) {
+        return [[{
+          id: '33333333-3333-4333-8333-333333333333',
+          attemptId: paymentId,
+          orderId: '22222222-2222-4222-8222-222222222222',
+          providerReference: currentRef,
+          status: currentStatus,
+          amount: '250.00',
+          currency: 'INR',
+          transactionAt: '2026-12-29T07:00:00Z',
+          providerOrderId: 'essra_prov_1',
+        }]];
+      }
+      if (sql.includes("SELECT id,order_id,provider_reference FROM cashfree_payment_transactions WHERE attempt_id=? AND kind='Refund'")) {
+        return [[{
+          id: '33333333-3333-4333-8333-333333333333',
+          order_id: '22222222-2222-4222-8222-222222222222',
+          provider_reference: currentRef,
+        }]];
+      }
+      if (sql.includes('SELECT id,order_id FROM cashfree_payment_attempts WHERE provider_order_id=?')) {
+        return [[{ id: paymentId, order_id: '22222222-2222-4222-8222-222222222222' }]];
+      }
+      if (sql.includes('UNION ALL')) {
+        return [[{ paid: '500.00', refunded: '250.00' }]];
+      }
+      if (sql.startsWith('UPDATE cashfree_payment_transactions SET status=?,provider_reference=?')) {
+        currentStatus = params[0];
+        currentRef = params[1];
+      }
+      return origExec(sql, params);
+    };
+    pool.execute = syncedExec;
+    pool.getConnection = async () => ({
+      beginTransaction: async () => {},
+      commit: async () => {},
+      rollback: async () => {},
+      release() {},
+      execute: syncedExec,
+    });
+
+    const app = express();
+    app.use(express.json({
+      verify: (req, _res, buf) => { req.rawBody = buf; },
+    }));
+    const provider = {
+      createRefund: async (_providerOrderId, body) => {
+        if (body.refund_amount === 100) {
+          throw new CashfreeError('The payment provider could not complete the request.', 502, 'ip_not_whitelisted');
+        }
+        return {
+          cf_refund_id: 'cf_pend_1',
+          refund_id: body.refund_id,
+          refund_status: 'PENDING',
+        };
+      },
+      getRefund: async () => ({
+        cf_refund_id: 'cf_settled_1',
+        refund_id: 'rfnd_pending_1',
+        refund_status: 'SUCCESS',
+        processed_at: '2026-12-29T07:05:00Z',
+      }),
+      verifyWebhook: (signature, timestamp, rawBody) => {
+        const expected = createHmac('sha256', webhookSecret).update(timestamp).update(rawBody).digest('base64');
+        return signature === expected;
+      },
+    };
+    app.use('/admin/payments', adminPaymentRouter(pool, { ...baseConfig, CASHFREE_REFUNDS_ENABLED: 'true', CASHFREE_WEBHOOK_SECRET: webhookSecret }, provider));
+    app.use('/webhooks', cashfreeWebhookRouter(pool, { ...baseConfig, CASHFREE_REFUNDS_ENABLED: 'true', CASHFREE_WEBHOOK_SECRET: webhookSecret }, provider));
+    app.use(errorHandler);
+    const server = app.listen(0, '127.0.0.1');
+    await new Promise((resolve) => server.once('listening', resolve));
+    t.after(() => { server.closeAllConnections(); server.close(); });
+    const origin = `http://127.0.0.1:${server.address().port}`;
+
+    const ipRes = await fetch(`${origin}/admin/payments/${paymentId}/refund`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ amount: '100.00' }),
+    });
+    assert.equal(ipRes.status, 502);
+    assert.equal((await ipRes.json()).error.code, 'CASHFREE_IP_NOT_WHITELISTED');
+
+    const pendRes = await fetch(`${origin}/admin/payments/${paymentId}/refund`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ amount: '250.00' }),
+    });
+    assert.equal(pendRes.status, 201);
+    const pendJson = await pendRes.json();
+    assert.equal(pendJson.data.status, 'Pending');
+    assert.ok(pendJson.data.providerReference.startsWith('rfnd_'));
+
+    const webhookPayload = JSON.stringify({
+      type: 'REFUND_STATUS_WEBHOOK',
+      event_time: '2026-12-29T07:05:01Z',
+      data: {
+        refund: {
+          order_id: 'essra_prov_1',
+          refund_id: 'rfnd_pending_1',
+          cf_refund_id: 'cf_settled_1',
+          refund_status: 'SUCCESS',
+        },
+      },
+    });
+    const ts = '1787260900000';
+    const sig = createHmac('sha256', webhookSecret).update(ts).update(Buffer.from(webhookPayload)).digest('base64');
+    const whRes = await fetch(`${origin}/webhooks/webhook`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-webhook-signature': sig, 'x-webhook-timestamp': ts },
+      body: webhookPayload,
+    });
+    assert.equal(whRes.status, 200);
+    assert.equal(currentStatus, 'Completed');
+    assert.equal(currentRef, 'cf_settled_1');
+    assert.ok(pool.queries.some((q) => q.sql.includes("UPDATE account_orders SET payment_status='partially_refunded'")));
   }
 });
