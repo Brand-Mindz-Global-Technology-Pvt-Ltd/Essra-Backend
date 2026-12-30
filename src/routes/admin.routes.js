@@ -40,49 +40,103 @@ export function adminRouter(pool, config, authenticate) {
   router.use("/categories", categoryRouter(pool));
   router.use('/products/:productId/reviews',adminReviewsRouter(pool));
   router.use('/products',productRouter(pool));
-  router.get("/orders/:id", async (req, res) => {
-    const id = parse(z.string().uuid(), req.params.id);
-    return ok(res,await adminOrderDetails(pool,id));
-  });
-  router.get("/orders", async (req, res) => {
-    const { page, pageSize, search, status, channel } = parse(
-      paging.extend({ status: z.string().trim().max(30).default(""), channel: z.enum(["", "Online", "Offline", "Unverified"]).default("") }).strict(),
-      req.query,
-    );
+  const orderListFilters = paging.extend({
+    status: z.string().trim().max(30).default(""),
+    channel: z.enum(["", "Online", "Offline", "Unverified"]).default(""),
+    orderId: z.string().trim().max(100).default(""),
+    customerId: z.string().trim().max(100).default(""),
+    customerType: z.enum(["", "B2B", "B2C", "Unverified"]).default(""),
+    createdFrom: z.union([z.literal(""), z.string().regex(/^\d{4}-\d{2}-\d{2}$/)]).default(""),
+    createdTo: z.union([z.literal(""), z.string().regex(/^\d{4}-\d{2}-\d{2}$/)]).default(""),
+  }).strict();
+  const orderConditions = ({ search, status, channel, orderId, customerId, customerType, createdFrom, createdTo }) => {
     const conditions = ["COALESCE(o.payment_environment,'production')<>'sandbox'", "LOWER(COALESCE(o.payment_status,''))<>'test_paid'"], params = [];
     if (search) {
       conditions.push("(LOCATE(?,CONCAT('ESSRA-',LPAD(o.public_order_number,6,'0')))>0 OR LOCATE(?,o.order_number)>0 OR LOCATE(?,u.name)>0 OR LOCATE(?,u.email)>0)");
       params.push(search, search, search, search);
     }
-    if (status) {
-      conditions.push("o.status=?");
-      params.push(status);
-    }
+    if (orderId) { conditions.push("(LOWER(CONCAT('ESSRA-',LPAD(o.public_order_number,6,'0'))) LIKE LOWER(?) OR LOWER(o.order_number) LIKE LOWER(?))"); params.push(`%${orderId}%`, `%${orderId}%`); }
+    if (customerId) { conditions.push("LOWER(CONCAT('essra-',LPAD(u.customer_number,2,'0'))) LIKE LOWER(?)"); params.push(`%${customerId}%`); }
+    if (customerType === "Unverified") conditions.push("u.customer_type IS NULL");
+    else if (customerType) { conditions.push("u.customer_type=?"); params.push(customerType); }
+    if (status) { conditions.push("o.status=?"); params.push(status); }
     if (channel) { conditions.push("o.order_channel=?"); params.push(channel); }
-    const where = ` WHERE ${conditions.join(" AND ")}`;
-    const source = "FROM account_orders o JOIN users u ON u.id=o.user_id";
-    const [[count]] = await pool.execute(`SELECT COUNT(*) total ${source}${where}`, params);
+    if (createdFrom) { conditions.push("o.created_at>=CONCAT(?, ' 00:00:00')"); params.push(createdFrom); }
+    if (createdTo) { conditions.push("o.created_at<DATE_ADD(CONCAT(?, ' 00:00:00'), INTERVAL 1 DAY)"); params.push(createdTo); }
+    return { where: ` WHERE ${conditions.join(" AND ")}`, params };
+  };
+  const orderRowsSql = `SELECT o.id,o.order_number,o.public_order_number,o.total,o.currency,o.created_at,o.status,o.order_channel,
+      CASE WHEN finance.paid>0 AND finance.refunded>=finance.paid THEN 'refunded'
+           WHEN finance.refunded>0 THEN 'partially_refunded' ELSE o.payment_status END payment_status,
+      o.payment_method,o.payment_environment,u.name customer,u.customer_number,u.customer_type
+    FROM account_orders o JOIN users u ON u.id=o.user_id
+    LEFT JOIN (
+      SELECT order_id,
+             SUM(CASE WHEN kind='Payment' AND status='Completed' THEN amount ELSE 0 END) paid,
+             SUM(CASE WHEN kind='Refund' AND status='Completed' THEN amount ELSE 0 END) refunded
+      FROM (SELECT order_id,kind,status,amount FROM cashfree_payment_transactions
+            UNION ALL SELECT order_id,kind,status,amount FROM order_financial_records) verified_transactions
+      GROUP BY order_id
+    ) finance ON finance.order_id=o.id`;
+  const orderCountSource = "FROM account_orders o JOIN users u ON u.id=o.user_id";
+  const csvCell = (value) => `"${String(value ?? "").replace(/^[=+@-]/, "'$&").replaceAll('"', '""')}"`;
+  const orderCsvColumns = [["number", "Order ID"], ["customerId", "Customer ID"], ["customer", "Customer"], ["customerType", "Customer Type"], ["channel", "Order Channel"], ["status", "Status"], ["paymentStatus", "Payment Status"], ["createdAt", "Created On"], ["total", "Total"], ["currency", "Currency"]];
+  const orderCsvRow = (row) => {
+    const values = {
+      number: publicOrderNumber(row.public_order_number, row.order_number),
+      customerId: `essra-${String(row.customer_number ?? "").padStart(2, "0")}`,
+      customer: row.customer,
+      customerType: row.customer_type || "Unverified",
+      channel: orderChannelDetails(row.order_channel).channelLabel,
+      status: row.status,
+      paymentStatus: row.payment_status,
+      createdAt: row.created_at,
+      total: Number(row.total).toFixed(2),
+      currency: row.currency,
+    };
+    return orderCsvColumns.map(([key]) => csvCell(values[key])).join(",") + "\r\n";
+  };
+  router.get("/orders/export", async (req, res) => {
+    const query = parse(orderListFilters.omit({ page: true, pageSize: true }), req.query);
+    if (query.createdFrom && query.createdTo && query.createdFrom > query.createdTo) {
+      return res.status(422).json({ error: { code: "INVALID_DATE_RANGE", message: "From date must be on or before the To date." } });
+    }
+    const { where, params } = orderConditions(query);
+    const connection = await pool.getConnection();
+    try {
+      await connection.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+      await connection.query("START TRANSACTION READ ONLY, WITH CONSISTENT SNAPSHOT");
+      res.set({ "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": 'attachment; filename="essra-orders.csv"', "Cache-Control": "no-store" });
+      await new Promise((resolve, reject) => res.write("\uFEFF" + orderCsvColumns.map(([, label]) => csvCell(label)).join(",") + "\r\n", (error) => error ? reject(error) : resolve()));
+      let offset = 0;
+      while (true) {
+        const [batch] = await connection.execute(`${orderRowsSql}${where} ORDER BY o.created_at DESC,o.id DESC LIMIT 500 OFFSET ${offset}`, params);
+        if (!batch.length) break;
+        for (const row of batch) await new Promise((resolve, reject) => res.write(orderCsvRow(row), (error) => error ? reject(error) : resolve()));
+        offset += batch.length;
+        if (batch.length < 500) break;
+      }
+      await connection.commit();
+      res.end();
+    } catch (error) {
+      await connection.rollback();
+      if (res.headersSent) res.destroy(); else throw error;
+    } finally { connection.release(); }
+  });
+  router.get("/orders/:id", async (req, res) => {
+    const id = parse(z.string().uuid(), req.params.id);
+    return ok(res,await adminOrderDetails(pool,id));
+  });
+  router.get("/orders", async (req, res) => {
+    const query = parse(orderListFilters, req.query);
+    const { page, pageSize } = query;
+    if (query.createdFrom && query.createdTo && query.createdFrom > query.createdTo) {
+      return res.status(422).json({ error: { code: "INVALID_DATE_RANGE", message: "From date must be on or before the To date." } });
+    }
+    const { where, params } = orderConditions(query);
+    const [[count]] = await pool.execute(`SELECT COUNT(*) total ${orderCountSource}${where}`, params);
     const [rows] = await pool.execute(
-      `SELECT o.id,o.order_number,o.public_order_number,o.total,o.currency,o.created_at,o.status,o.order_channel,
-              CASE
-                WHEN finance.paid>0 AND finance.refunded>=finance.paid THEN 'refunded'
-                WHEN finance.refunded>0 THEN 'partially_refunded'
-                ELSE o.payment_status
-              END payment_status,
-              o.payment_method,o.payment_environment,u.name customer
-       ${source}
-       LEFT JOIN (
-         SELECT order_id,
-                SUM(CASE WHEN kind='Payment' AND status='Completed' THEN amount ELSE 0 END) paid,
-                SUM(CASE WHEN kind='Refund' AND status='Completed' THEN amount ELSE 0 END) refunded
-         FROM (
-           SELECT order_id,kind,status,amount FROM cashfree_payment_transactions
-           UNION ALL
-           SELECT order_id,kind,status,amount FROM order_financial_records
-         ) verified_transactions
-         GROUP BY order_id
-       ) finance ON finance.order_id=o.id
-       ${where} ORDER BY o.created_at DESC,o.id DESC LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`,
+      `${orderRowsSql}${where} ORDER BY o.created_at DESC,o.id DESC LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`,
       params,
     );
     const [statuses] = await pool.execute("SELECT DISTINCT status FROM account_orders WHERE COALESCE(payment_environment,'production')<>'sandbox' AND LOWER(COALESCE(payment_status,''))<>'test_paid' ORDER BY status");
