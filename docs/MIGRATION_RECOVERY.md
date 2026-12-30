@@ -275,3 +275,77 @@ stop and review the results instead of deleting another marker or rerunning the
 migration. Since MySQL/MariaDB DDL commits implicitly, take a fresh backup and
 follow the production recovery approval process before applying any repair to a
 production database.
+
+## Recovery for 036_order_classification.sql
+
+MariaDB rejects the original `ALTER TABLE ... DROP CHECK` clause. The preceding
+`DROP TRIGGER` is a separate DDL statement and may already have committed before
+the error. The migration is corrected to use MariaDB's `DROP CONSTRAINT` syntax
+and `DROP TRIGGER IF EXISTS`, so it can safely continue from that exact boundary.
+
+First take a fresh database backup and confirm phpMyAdmin is connected to the
+same database as the backend `.env`. Run these read-only checks:
+
+```sql
+SELECT DATABASE() AS selected_database, VERSION() AS server_version;
+
+SHOW CREATE TABLE account_orders;
+SHOW TRIGGERS LIKE 'account_orders';
+
+SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT,
+       ORDINAL_POSITION
+FROM information_schema.COLUMNS
+WHERE TABLE_SCHEMA = DATABASE()
+  AND ((TABLE_NAME = 'account_orders'
+        AND COLUMN_NAME IN ('order_type', 'sales_org', 'customer_group', 'customer_type'))
+       OR (TABLE_NAME = 'users' AND COLUMN_NAME = 'customer_group'))
+ORDER BY TABLE_NAME, ORDINAL_POSITION;
+
+SELECT tc.CONSTRAINT_NAME, cc.CHECK_CLAUSE
+FROM information_schema.TABLE_CONSTRAINTS AS tc
+JOIN information_schema.CHECK_CONSTRAINTS AS cc
+  ON cc.CONSTRAINT_SCHEMA = tc.CONSTRAINT_SCHEMA
+ AND cc.CONSTRAINT_NAME = tc.CONSTRAINT_NAME
+WHERE tc.CONSTRAINT_SCHEMA = DATABASE()
+  AND tc.TABLE_NAME = 'account_orders'
+  AND tc.CONSTRAINT_TYPE = 'CHECK';
+
+SELECT name, checksum FROM schema_migration_attempts
+WHERE name = '036_order_classification.sql';
+
+SELECT name, checksum FROM schema_migrations
+WHERE name = '036_order_classification.sql';
+```
+
+The recovery below is valid only when all of these facts are confirmed:
+
+- The 036 attempt row exists and the 036 migration ledger row does not.
+- Migration 017 is recorded as applied.
+- `account_orders_channel_valid` still exists and permits the prior channel
+  values (`Online`, `Offline`, `Unverified`).
+- The immutable-channel trigger may be present or absent. The corrected
+  migration uses `DROP TRIGGER IF EXISTS`, and its retry guard allows either
+  state because no later 036 DDL ran.
+- None of the new 036 columns (`order_type`, `sales_org`, `customer_group`,
+  `customer_type`) exist on `account_orders`, and `users.customer_group` does
+  not exist.
+
+If any item differs, stop and inspect the exact committed boundary. Do not edit
+the attempt or migration tables manually. The migration runner now recognizes
+only this verified 036 pre-migration schema. `npm run db:status` remains
+read-only and reports the attempt as recoverable; it can still exit with a
+pending-migrations status. From the backend checkout containing the corrected
+`036_order_classification.sql`, run:
+
+```powershell
+npm run db:migrate
+npm run db:status
+```
+
+The migration runner rechecks the schema under its migration lock, clears only
+the exact 036 attempt marker after that check passes, then recreates the
+immutable-channel trigger, adds and backfills reporting fields, and records the
+corrected checksum only after the whole migration succeeds. After success,
+`npm run db:status` should show 036 as applied with no pending migrations. If
+migration fails again, preserve the new attempt marker and repeat inspection;
+do not delete it without identifying which DDL committed.

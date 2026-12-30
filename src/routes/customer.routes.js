@@ -76,7 +76,7 @@ export function customerWhere(query) {
 
 async function customers(db, where, limit, offset) {
   const [rows] = await db.execute(
-    `SELECT u.id,CAST(u.customer_number AS CHAR) customer_number,u.name,u.email,u.phone,u.active,u.created_at,u.registration_source,u.customer_type FROM users u${where.sql} ORDER BY u.created_at DESC,u.id LIMIT ${limit} OFFSET ${offset}`,
+    `SELECT u.id,CAST(u.customer_number AS CHAR) customer_number,u.name,u.email,u.phone,u.active,u.created_at,u.registration_source,u.customer_type,u.customer_group FROM users u${where.sql} ORDER BY u.created_at DESC,u.id LIMIT ${limit} OFFSET ${offset}`,
     where.values,
   );
   if (!rows.length) return [];
@@ -91,6 +91,7 @@ async function customers(db, where, limit, offset) {
       email: row.email,
       registrationSource: row.registration_source || null,
       customerType: customerTypeForSource(row.registration_source, row.customer_type),
+      customerGroup: row.customer_group || "",
       totalOrders:summary.totalOrders,lastOrderAt:summary.lastOrderAt,purchaseTotals:summary.purchaseTotals,unknownPaymentOrders:summary.unknownPaymentOrders,
       createdAt: row.created_at,
       status: row.active ? "Active" : "Inactive",
@@ -104,6 +105,7 @@ const columns = [
   ["phone", "Mobile Number"],
   ["email", "Email Address"],
   ["customerType", "Customer Type"],
+  ["customerGroup", "Customer Group"],
   ["registrationSource", "Registration Source"],
   ["totalOrders", "Total Orders"],
   ["purchaseTotals", "Total Purchase Amount"],

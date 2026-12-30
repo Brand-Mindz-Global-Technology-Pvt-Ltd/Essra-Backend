@@ -14,6 +14,7 @@ import { adminBlogRouter } from './blog.routes.js';
 import { adminPaymentRouter } from './payment.routes.js';
 import { adminRecipeRouter } from './recipe.routes.js';
 import { publicOrderNumber } from '../orderNumber.js';
+import { offlineOrderRouter } from './offlineOrder.routes.js';
 
 const paging = z.object({
   page: z.coerce.number().int().min(1).max(100000).default(1),
@@ -30,6 +31,7 @@ export function adminRouter(pool, config, authenticate) {
   router.use('/blogs', adminBlogRouter(pool));
   router.use('/recipes', adminRecipeRouter(pool));
   router.use('/payments', adminPaymentRouter(pool, config));
+  router.use('/offline-orders', offlineOrderRouter(pool, config));
   router.get('/product-issues',async(req,res)=>{
     const {page,pageSize}=parse(paging,req.query);
     const [[count]]=await pool.execute('SELECT COUNT(*) total FROM customer_product_issues');
@@ -42,14 +44,17 @@ export function adminRouter(pool, config, authenticate) {
   router.use('/products',productRouter(pool));
   const orderListFilters = paging.extend({
     status: z.string().trim().max(30).default(""),
-    channel: z.enum(["", "Online", "Offline", "Unverified"]).default(""),
+    channel: z.enum(["", "Online", "Manual", "Others"]).default(""),
     orderId: z.string().trim().max(100).default(""),
     customerId: z.string().trim().max(100).default(""),
     customerType: z.enum(["", "B2B", "B2C", "Unverified"]).default(""),
+    customerGroup: z.string().trim().max(80).default(""),
+    orderType: z.enum(["", "ORDER", "RETURN", "REPLACE", "CREDIT", "DEBIT"]).default(""),
+    salesOrg: z.string().trim().regex(/^(?:[A-Z0-9_-]{2,20})?$/).default(""),
     createdFrom: z.union([z.literal(""), z.string().regex(/^\d{4}-\d{2}-\d{2}$/)]).default(""),
     createdTo: z.union([z.literal(""), z.string().regex(/^\d{4}-\d{2}-\d{2}$/)]).default(""),
   }).strict();
-  const orderConditions = ({ search, status, channel, orderId, customerId, customerType, createdFrom, createdTo }) => {
+  const orderConditions = ({ search, status, channel, orderId, customerId, customerType, customerGroup, orderType, salesOrg, createdFrom, createdTo }) => {
     const conditions = ["COALESCE(o.payment_environment,'production')<>'sandbox'", "LOWER(COALESCE(o.payment_status,''))<>'test_paid'"], params = [];
     if (search) {
       conditions.push("(LOCATE(?,CONCAT('ESSRA-',LPAD(o.public_order_number,6,'0')))>0 OR LOCATE(?,o.order_number)>0 OR LOCATE(?,u.name)>0 OR LOCATE(?,u.email)>0)");
@@ -57,18 +62,21 @@ export function adminRouter(pool, config, authenticate) {
     }
     if (orderId) { conditions.push("(LOWER(CONCAT('ESSRA-',LPAD(o.public_order_number,6,'0'))) LIKE LOWER(?) OR LOWER(o.order_number) LIKE LOWER(?))"); params.push(`%${orderId}%`, `%${orderId}%`); }
     if (customerId) { conditions.push("LOWER(CONCAT('essra-',LPAD(u.customer_number,2,'0'))) LIKE LOWER(?)"); params.push(`%${customerId}%`); }
-    if (customerType === "Unverified") conditions.push("u.customer_type IS NULL");
-    else if (customerType) { conditions.push("u.customer_type=?"); params.push(customerType); }
+    if (customerType === "Unverified") conditions.push("o.customer_type IS NULL");
+    else if (customerType) { conditions.push("o.customer_type=?"); params.push(customerType); }
+    if (customerGroup) { conditions.push("LOWER(COALESCE(o.customer_group,'')) LIKE LOWER(?)"); params.push(`%${customerGroup}%`); }
+    if (orderType) { conditions.push("o.order_type=?"); params.push(orderType); }
+    if (salesOrg) { conditions.push("o.sales_org=?"); params.push(salesOrg); }
     if (status) { conditions.push("o.status=?"); params.push(status); }
     if (channel) { conditions.push("o.order_channel=?"); params.push(channel); }
     if (createdFrom) { conditions.push("o.created_at>=CONCAT(?, ' 00:00:00')"); params.push(createdFrom); }
     if (createdTo) { conditions.push("o.created_at<DATE_ADD(CONCAT(?, ' 00:00:00'), INTERVAL 1 DAY)"); params.push(createdTo); }
     return { where: ` WHERE ${conditions.join(" AND ")}`, params };
   };
-  const orderRowsSql = `SELECT o.id,o.order_number,o.public_order_number,o.total,o.currency,o.created_at,o.status,o.order_channel,
+  const orderRowsSql = `SELECT o.id,o.order_number,o.public_order_number,o.total,o.currency,o.created_at,DATE_FORMAT(o.created_at,'%Y-%m-%d') created_date,DATE_FORMAT(o.created_at,'%H:%i:%s') created_time,o.status,o.order_channel,o.order_type,o.sales_org,o.customer_group,
       CASE WHEN finance.paid>0 AND finance.refunded>=finance.paid THEN 'refunded'
            WHEN finance.refunded>0 THEN 'partially_refunded' ELSE o.payment_status END payment_status,
-      o.payment_method,o.payment_environment,u.name customer,u.customer_number,u.customer_type
+      o.payment_method,o.payment_environment,u.name customer,u.customer_number,o.customer_type
     FROM account_orders o JOIN users u ON u.id=o.user_id
     LEFT JOIN (
       SELECT order_id,
@@ -80,17 +88,21 @@ export function adminRouter(pool, config, authenticate) {
     ) finance ON finance.order_id=o.id`;
   const orderCountSource = "FROM account_orders o JOIN users u ON u.id=o.user_id";
   const csvCell = (value) => `"${String(value ?? "").replace(/^[=+@-]/, "'$&").replaceAll('"', '""')}"`;
-  const orderCsvColumns = [["number", "Order ID"], ["customerId", "Customer ID"], ["customer", "Customer"], ["customerType", "Customer Type"], ["channel", "Order Channel"], ["status", "Status"], ["paymentStatus", "Payment Status"], ["createdAt", "Created On"], ["total", "Total"], ["currency", "Currency"]];
+  const orderCsvColumns = [["number", "Order ID"], ["customerId", "Customer ID"], ["customer", "Customer"], ["customerType", "Customer Type"], ["customerGroup", "Customer Group"], ["orderType", "Order Type"], ["salesOrg", "Sales Org"], ["channel", "Order Channel"], ["status", "Status"], ["paymentStatus", "Payment Status"], ["createdDate", "Created Date"], ["createdTime", "Created Time"], ["total", "Total"], ["currency", "Currency"]];
   const orderCsvRow = (row) => {
     const values = {
       number: publicOrderNumber(row.public_order_number, row.order_number),
       customerId: `essra-${String(row.customer_number ?? "").padStart(2, "0")}`,
       customer: row.customer,
       customerType: row.customer_type || "Unverified",
+      customerGroup: row.customer_group || "Not assigned",
+      orderType: row.order_type || "ORDER",
+      salesOrg: row.sales_org || "CHEN",
       channel: orderChannelDetails(row.order_channel).channelLabel,
       status: row.status,
       paymentStatus: row.payment_status,
-      createdAt: row.created_at,
+      createdDate: row.created_date,
+      createdTime: row.created_time,
       total: Number(row.total).toFixed(2),
       currency: row.currency,
     };
@@ -146,9 +158,15 @@ export function adminRouter(pool, config, authenticate) {
         number: publicOrderNumber(row.public_order_number, row.order_number),
         ...orderChannelDetails(row.order_channel),
         customer: row.customer,
+        customerType: row.customer_type || "Unverified",
+        customerGroup: row.customer_group || "Not assigned",
+        orderType: row.order_type || "ORDER",
+        salesOrg: row.sales_org || "CHEN",
         total: Number(row.total),
         currency: row.currency,
         createdAt: row.created_at,
+        createdDate: row.created_date,
+        createdTime: row.created_time,
         status: row.status,
         paymentStatus: row.payment_status,
         paymentMethod: row.payment_method,

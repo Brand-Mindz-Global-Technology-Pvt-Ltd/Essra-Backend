@@ -7,6 +7,70 @@ import { loadConfig } from "../src/config.js";
 import { dbOptions, assertMySql } from "../src/db.js";
 import { migrationChecksum, matchesMigrationChecksum } from "../src/schema.js";
 
+async function isSafeOrderClassificationRetry(connection, applied) {
+  // 036 first drops the immutable-channel trigger, then drops the old channel
+  // CHECK. MariaDB may commit the trigger DDL before rejecting a later statement.
+  // Retry only when that is the sole possible schema change from 036.
+  if (!applied.some((row) => row.name === "017_order_channel.sql")) return false;
+  if (applied.some((row) => row.name === "036_order_classification.sql"))
+    return false;
+
+  const [newColumns] = await connection.execute(
+    `SELECT TABLE_NAME, COLUMN_NAME
+     FROM information_schema.COLUMNS
+     WHERE TABLE_SCHEMA=DATABASE()
+       AND ((TABLE_NAME='account_orders' AND COLUMN_NAME IN
+            ('order_type','sales_org','customer_group','customer_type'))
+         OR (TABLE_NAME='users' AND COLUMN_NAME='customer_group'))`,
+  );
+  if (newColumns.length) return false;
+
+  const [checks] = await connection.execute(
+    `SELECT tc.CONSTRAINT_NAME, cc.CHECK_CLAUSE
+     FROM information_schema.TABLE_CONSTRAINTS AS tc
+     JOIN information_schema.CHECK_CONSTRAINTS AS cc
+       ON cc.CONSTRAINT_SCHEMA=tc.CONSTRAINT_SCHEMA
+      AND cc.CONSTRAINT_NAME=tc.CONSTRAINT_NAME
+     WHERE tc.CONSTRAINT_SCHEMA=DATABASE()
+       AND tc.TABLE_NAME='account_orders'
+       AND tc.CONSTRAINT_TYPE='CHECK'`,
+  );
+  const oldChannelCheck = checks.find(
+    (row) => row.CONSTRAINT_NAME === "account_orders_channel_valid",
+  );
+  const normalizedClause = String(oldChannelCheck?.CHECK_CLAUSE ?? "")
+    .replace(/[\s`]/g, "")
+    .replace(/account_orders\./g, "")
+    .toLowerCase();
+  if (
+    !normalizedClause.includes(
+      "order_channelin('online','offline','unverified')",
+    )
+  )
+    return false;
+  if (
+    checks.some((row) =>
+      [
+        "account_orders_type_valid",
+        "account_orders_customer_type_valid",
+        "account_orders_sales_org_valid",
+      ].includes(row.CONSTRAINT_NAME),
+    )
+  )
+    return false;
+
+  const [newIndexes] = await connection.execute(
+    `SELECT INDEX_NAME
+     FROM information_schema.STATISTICS
+     WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='account_orders'
+       AND INDEX_NAME IN ('account_orders_type_date',
+                          'account_orders_sales_org_date',
+                          'account_orders_group_date',
+                          'account_orders_customer_type_date')`,
+  );
+  return newIndexes.length === 0;
+}
+
 export async function migrate(config, statusOnly = false) {
   const connection = await mysql.createConnection({
     ...dbOptions(config),
@@ -49,7 +113,32 @@ export async function migrate(config, statusOnly = false) {
           "SELECT name,checksum FROM schema_migration_attempts",
         )
       : [[]];
-    if (unfinished.length) {
+    const recoverable036 =
+      unfinished.length === 1 &&
+      unfinished[0].name === "036_order_classification.sql" &&
+      (await isSafeOrderClassificationRetry(connection, applied));
+    if (recoverable036) {
+      if (statusOnly) {
+        console.log(
+          "Recoverable interrupted migration: 036_order_classification.sql. The schema matches the verified pre-migration state; run npm run db:migrate to safely resume.",
+        );
+      } else {
+        const [cleared] = await connection.execute(
+          "DELETE FROM schema_migration_attempts WHERE name=? AND checksum=?",
+          [unfinished[0].name, unfinished[0].checksum],
+        );
+        if (cleared.affectedRows !== 1) {
+          const error = new Error(
+            "Could not safely clear the verified 036 migration attempt marker. Run db:status and inspect the migration tables.",
+          );
+          error.code = "MIGRATION_RECOVERY_REQUIRED";
+          throw error;
+        }
+        console.log(
+          "Recovered the interrupted 036 attempt marker after verifying the pre-migration schema; resuming migration.",
+        );
+      }
+    } else if (unfinished.length) {
       const error = new Error(
         `Migration recovery required for ${unfinished.map((row) => row.name).join(", ")}. Inspect the schema, ledger and attempt markers using docs/MIGRATION_RECOVERY.md before continuing.`,
       );
