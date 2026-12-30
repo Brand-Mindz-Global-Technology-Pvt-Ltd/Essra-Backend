@@ -75,6 +75,7 @@ export function orderRouter(pool, config={}){
    const [[customer]] = await connection.execute('SELECT customer_group,customer_type FROM users WHERE id=?',[req.user.id]);
    const paymentEnvironment = input.paymentMethod === 'cashfree' ? config.CASHFREE_ENV : null;
    await connection.execute("INSERT INTO account_orders(id,user_id,order_number,status,currency,total,subtotal,payment_status,payment_method,payment_environment,shipping_address,billing_address,items,order_channel,order_type,sales_org,customer_group,customer_type) VALUES(?,?,?,'pending','INR',?,?,'unpaid',?,?,?,?,?,?,'ORDER','CHEN',?,?)",[id,req.user.id,number,total,quote.subtotal,input.paymentMethod,paymentEnvironment,JSON.stringify({...input.delivery,recipient:input.delivery.name,line1:input.delivery.address}),billingAddress?JSON.stringify(billingAddress):null,JSON.stringify(items),orderChannelFor('website-checkout'),customer?.customer_group||null,customer?.customer_type||null]);
+   await connection.execute("INSERT INTO account_order_fulfillment_events(id,order_id,previous_status,fulfillment_status,note) VALUES(?,?,NULL,'pending','Order placed')",[randomUUID(),id]);
    if(quote.couponId){
     await connection.execute('UPDATE account_orders SET discount_amount=?,coupon_code=? WHERE id=?',[quote.discount,quote.couponCode,id]);
    }

@@ -15,6 +15,7 @@ import { adminPaymentRouter } from './payment.routes.js';
 import { adminRecipeRouter } from './recipe.routes.js';
 import { publicOrderNumber } from '../orderNumber.js';
 import { offlineOrderRouter } from './offlineOrder.routes.js';
+import { randomUUID } from 'node:crypto';
 
 const paging = z.object({
   page: z.coerce.number().int().min(1).max(100000).default(1),
@@ -67,13 +68,13 @@ export function adminRouter(pool, config, authenticate) {
     if (customerGroup) { conditions.push("LOWER(COALESCE(o.customer_group,'')) LIKE LOWER(?)"); params.push(`%${customerGroup}%`); }
     if (orderType) { conditions.push("o.order_type=?"); params.push(orderType); }
     if (salesOrg) { conditions.push("o.sales_org=?"); params.push(salesOrg); }
-    if (status) { conditions.push("o.status=?"); params.push(status); }
+    if (status) { conditions.push("o.fulfillment_status=?"); params.push(status); }
     if (channel) { conditions.push("o.order_channel=?"); params.push(channel); }
     if (createdFrom) { conditions.push("o.created_at>=CONCAT(?, ' 00:00:00')"); params.push(createdFrom); }
     if (createdTo) { conditions.push("o.created_at<DATE_ADD(CONCAT(?, ' 00:00:00'), INTERVAL 1 DAY)"); params.push(createdTo); }
     return { where: ` WHERE ${conditions.join(" AND ")}`, params };
   };
-  const orderRowsSql = `SELECT o.id,o.order_number,o.public_order_number,o.total,o.currency,o.created_at,DATE_FORMAT(o.created_at,'%Y-%m-%d') created_date,DATE_FORMAT(o.created_at,'%H:%i:%s') created_time,o.status,o.order_channel,o.order_type,o.sales_org,o.customer_group,
+  const orderRowsSql = `SELECT o.id,o.order_number,o.public_order_number,o.total,o.currency,o.created_at,DATE_FORMAT(o.created_at,'%Y-%m-%d') created_date,DATE_FORMAT(o.created_at,'%H:%i:%s') created_time,o.fulfillment_status status,o.order_channel,o.order_type,o.sales_org,o.customer_group,
       CASE WHEN finance.paid>0 AND finance.refunded>=finance.paid THEN 'refunded'
            WHEN finance.refunded>0 THEN 'partially_refunded' ELSE o.payment_status END payment_status,
       o.payment_method,o.payment_environment,u.name customer,u.customer_number,o.customer_type
@@ -139,6 +140,72 @@ export function adminRouter(pool, config, authenticate) {
     const id = parse(z.string().uuid(), req.params.id);
     return ok(res,await adminOrderDetails(pool,id));
   });
+  router.patch("/orders/:id/fulfillment", async (req, res) => {
+    const id = parse(z.string().uuid(), req.params.id);
+    const input = parse(z.object({
+      status: z.enum(["pending", "confirmed", "processing", "shipped", "in_transit", "delivered", "cancelled", "return_requested", "returned"]),
+      trackingNumber: z.string().trim().max(100).optional(),
+      shippingProvider: z.string().trim().max(100).optional(),
+      note: z.string().trim().max(500).optional(),
+    }).strict(), req.body);
+    const connection = await pool.getConnection();
+    try {
+      await connection.beginTransaction();
+      const [rows] = await connection.execute(
+        "SELECT fulfillment_status,tracking_number,shipping_provider FROM account_orders WHERE id=? AND COALESCE(payment_environment,'production')<>'sandbox' AND LOWER(COALESCE(payment_status,''))<>'test_paid' FOR UPDATE",
+        [id],
+      );
+      if (!rows.length) fail(404, "NOT_FOUND", "Order not found.");
+      const order = rows[0];
+      const transitions = {
+        pending: ["confirmed", "cancelled"],
+        confirmed: ["processing", "cancelled"],
+        processing: ["shipped", "cancelled"],
+        shipped: ["in_transit", "delivered", "return_requested"],
+        in_transit: ["delivered", "return_requested"],
+        delivered: ["return_requested"],
+        return_requested: ["returned", "delivered"],
+        cancelled: [],
+        returned: [],
+      };
+      const statusChanged = input.status !== order.fulfillment_status;
+      if (statusChanged && !transitions[order.fulfillment_status]?.includes(input.status)) {
+        fail(409, "INVALID_FULFILLMENT_TRANSITION", `Order cannot move from ${order.fulfillment_status} to ${input.status}.`);
+      }
+      const trackingNumber = input.trackingNumber ?? order.tracking_number;
+      const shippingProvider = input.shippingProvider ?? order.shipping_provider;
+      if (["shipped", "in_transit"].includes(input.status) && !trackingNumber) {
+        fail(422, "TRACKING_REQUIRED", "Add a tracking number before marking this order as shipped or in transit.");
+      }
+      if (statusChanged && ["cancelled", "return_requested", "returned"].includes(input.status) && !input.note) {
+        fail(422, "STATUS_NOTE_REQUIRED", "Add a short note explaining this cancellation or return status.");
+      }
+      if (!statusChanged && trackingNumber === order.tracking_number && shippingProvider === order.shipping_provider) {
+        fail(422, "NO_FULFILLMENT_CHANGES", "Choose a new status or update the delivery details.");
+      }
+      await connection.execute(
+        `UPDATE account_orders
+         SET fulfillment_status=?,tracking_number=?,shipping_provider=?,
+             shipped_at=CASE WHEN ? AND ? IN ('shipped','in_transit') THEN COALESCE(shipped_at,UTC_TIMESTAMP()) ELSE shipped_at END,
+             delivered_at=CASE WHEN ?='delivered' THEN COALESCE(delivered_at,UTC_TIMESTAMP()) ELSE delivered_at END
+         WHERE id=?`,
+        [input.status, trackingNumber || null, shippingProvider || null, statusChanged, input.status, input.status, id],
+      );
+      await connection.execute(
+        `INSERT INTO account_order_fulfillment_events
+           (id,order_id,previous_status,fulfillment_status,tracking_number,shipping_provider,note,changed_by)
+         VALUES(?,?,?,?,?,?,?,?)`,
+        [randomUUID(), id, order.fulfillment_status, input.status, trackingNumber || null, shippingProvider || null, input.note || null, req.admin.id],
+      );
+      await connection.commit();
+      return ok(res, await adminOrderDetails(pool, id));
+    } catch (error) {
+      await connection.rollback();
+      throw error;
+    } finally {
+      connection.release();
+    }
+  });
   router.get("/orders", async (req, res) => {
     const query = parse(orderListFilters, req.query);
     const { page, pageSize } = query;
@@ -151,7 +218,7 @@ export function adminRouter(pool, config, authenticate) {
       `${orderRowsSql}${where} ORDER BY o.created_at DESC,o.id DESC LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`,
       params,
     );
-    const [statuses] = await pool.execute("SELECT DISTINCT status FROM account_orders WHERE COALESCE(payment_environment,'production')<>'sandbox' AND LOWER(COALESCE(payment_status,''))<>'test_paid' ORDER BY status");
+    const [statuses] = await pool.execute("SELECT DISTINCT fulfillment_status status FROM account_orders WHERE COALESCE(payment_environment,'production')<>'sandbox' AND LOWER(COALESCE(payment_status,''))<>'test_paid' ORDER BY fulfillment_status");
     return ok(res, {
       items: rows.map(row => ({
         id: row.id,

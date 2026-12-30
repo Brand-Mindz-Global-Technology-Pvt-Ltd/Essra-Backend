@@ -191,22 +191,23 @@ export function accountRouter(pool, authenticate, config={}, sms) {
     });return ok(res,{reference:report.id,message:'Report received for manual support review. No return, replacement or refund has been approved.'},201);
   });
   router.get("/orders", async (req,res) => {
-    const {page,status} = parse(z.object({page:z.coerce.number().int().min(1).max(100000).default(1),status:z.enum(["active","pending","confirmed"]).default("active")}).strict(),req.query);
+    const {page,status} = parse(z.object({page:z.coerce.number().int().min(1).max(100000).default(1),status:z.enum(["all","active","pending","confirmed","processing","shipped","in_transit","delivered","cancelled","return_requested","returned"]).default("all")}).strict(),req.query);
     const pageSize = 10, offset = (page-1)*pageSize;
-    const statusClause = status === "active" ? " AND LOWER(status) IN ('pending','confirmed')" : " AND LOWER(status)=?";
-    const params = status === "active" ? [req.user.id] : [req.user.id,status];
+    const statusClause = status === "all" ? "" : status === "active" ? " AND fulfillment_status NOT IN ('cancelled','returned')" : " AND fulfillment_status=?";
+    const params = status === "all" ? [req.user.id] : status === "active" ? [req.user.id] : [req.user.id,status];
     const filters = "user_id=? AND LOWER(status)<>'test' AND COALESCE(payment_environment,'production')<>'sandbox' AND LOWER(COALESCE(payment_status,''))<>'test_paid'";
     const [[count]] = await pool.execute(`SELECT COUNT(*) total FROM account_orders WHERE ${filters}${statusClause}`,params);
-    const [rows] = await pool.query(`SELECT id,order_channel,order_number,public_order_number,status,coupon_code,discount_amount,subtotal,payment_status,payment_method,payment_environment,tracking_number,shipped_at,delivered_at,currency,total,items,created_at FROM account_orders WHERE ${filters}${statusClause} ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?`,[...params,pageSize,offset]);
+    const [rows] = await pool.query(`SELECT id,order_channel,order_number,public_order_number,status,fulfillment_status,coupon_code,discount_amount,subtotal,payment_status,payment_method,payment_environment,tracking_number,shipping_provider,shipped_at,delivered_at,currency,total,items,created_at FROM account_orders WHERE ${filters}${statusClause} ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?`,[...params,pageSize,offset]);
     const [lineItems] = rows.length ? await pool.query("SELECT id,order_id,product_name,quantity,unit_price,line_total FROM account_order_items WHERE order_id IN (?) ORDER BY id",[rows.map(row=>row.id)]) : [[]];
-    return ok(res,{items:rows.map(row=>({id:row.id,number:publicOrderNumber(row.public_order_number,row.order_number),couponCode:row.coupon_code||null,...orderChannelDetails(row.order_channel),status:row.status,paymentStatus:row.payment_status,paymentMethod:row.payment_method,paymentEnvironment:row.payment_environment,testPayment:row.payment_environment==='sandbox',invoiceNumber:row.payment_environment==='sandbox'?null:`INV-${row.order_number}`,trackingNumber:row.tracking_number,shippedAt:row.shipped_at,deliveredAt:row.delivered_at,currency:row.currency,total:row.total,items:lineItems.some(item=>item.order_id===row.id)?lineItems.filter(item=>item.order_id===row.id).map(item=>({id:item.id,name:item.product_name,quantity:item.quantity,unitPrice:item.unit_price,lineTotal:item.line_total})):typeof row.items==='string'?JSON.parse(row.items):row.items,createdAt:row.created_at})),total:Number(count.total),page,pageSize});
+    return ok(res,{items:rows.map(row=>({id:row.id,number:publicOrderNumber(row.public_order_number,row.order_number),couponCode:row.coupon_code||null,...orderChannelDetails(row.order_channel),status:row.status,fulfillmentStatus:row.fulfillment_status,paymentStatus:row.payment_status,paymentMethod:row.payment_method,paymentEnvironment:row.payment_environment,testPayment:row.payment_environment==='sandbox',invoiceNumber:row.payment_environment==='sandbox'?null:`INV-${row.order_number}`,trackingNumber:row.tracking_number,shippingProvider:row.shipping_provider,shippedAt:row.shipped_at,deliveredAt:row.delivered_at,currency:row.currency,total:row.total,items:lineItems.some(item=>item.order_id===row.id)?lineItems.filter(item=>item.order_id===row.id).map(item=>({id:item.id,name:item.product_name,quantity:item.quantity,unitPrice:item.unit_price,lineTotal:item.line_total})):typeof row.items==='string'?JSON.parse(row.items):row.items,createdAt:row.created_at})),total:Number(count.total),page,pageSize});
   });
   router.get("/orders/:id", async (req,res) => {
     const id = parse(idSchema,req.params.id);
-    const [rows] = await pool.execute("SELECT id,order_channel,order_number,public_order_number,status,currency,total,subtotal,shipping_amount,tax_amount,discount_amount,coupon_code,payment_status,payment_method,payment_environment,shipping_address,billing_address,tracking_number,shipped_at,delivered_at,created_at,updated_at,items FROM account_orders WHERE id=? AND user_id=? AND LOWER(status)<>'test' AND COALESCE(payment_environment,'production')<>'sandbox' AND LOWER(COALESCE(payment_status,''))<>'test_paid'",[id,req.user.id]);
+    const [rows] = await pool.execute("SELECT id,order_channel,order_number,public_order_number,status,fulfillment_status,currency,total,subtotal,shipping_amount,tax_amount,discount_amount,coupon_code,payment_status,payment_method,payment_environment,shipping_address,billing_address,tracking_number,shipping_provider,shipped_at,delivered_at,created_at,updated_at,items FROM account_orders WHERE id=? AND user_id=? AND LOWER(status)<>'test' AND COALESCE(payment_environment,'production')<>'sandbox' AND LOWER(COALESCE(payment_status,''))<>'test_paid'",[id,req.user.id]);
     const row = rows[0];
     if(!row) fail(404,"NOT_FOUND","Order not found.");
     const [items] = await pool.execute("SELECT id,product_id,product_name,sku,quantity,unit_price,line_total FROM account_order_items WHERE order_id=? ORDER BY id",[id]);
+    const [fulfillmentEvents] = await pool.execute("SELECT id,previous_status previousStatus,fulfillment_status status,tracking_number trackingNumber,shipping_provider shippingProvider,note,created_at createdAt FROM account_order_fulfillment_events WHERE order_id=? ORDER BY created_at,id",[id]);
     const legacyItems = typeof row.items === "string" ? JSON.parse(row.items) : row.items;
     return ok(res,{
       id:row.id,number:publicOrderNumber(row.public_order_number,row.order_number),couponCode:row.coupon_code||null,...orderChannelDetails(row.order_channel),invoiceNumber:['sandbox','unknown'].includes(row.payment_environment)?null:`INV-${row.order_number}`,invoiceAvailable:!/^test$/i.test(row.status)&&!['sandbox','unknown'].includes(row.payment_environment),paymentEnvironment:row.payment_environment,testPayment:row.payment_environment==='sandbox',customer:req.user.name,email:req.user.email,status:row.status,currency:row.currency,total:row.total,
@@ -215,7 +216,8 @@ export function accountRouter(pool, authenticate, config={}, sms) {
       shippingAddress:typeof row.shipping_address === "string"?JSON.parse(row.shipping_address):row.shipping_address,
       billingAddress:typeof row.billing_address === "string"?JSON.parse(row.billing_address):row.billing_address,
       billingSameAsShipping:!row.billing_address,
-      trackingNumber:row.tracking_number,shippedAt:row.shipped_at,deliveredAt:row.delivered_at,
+      fulfillmentStatus:row.fulfillment_status,fulfillmentEvents,
+      trackingNumber:row.tracking_number,shippingProvider:row.shipping_provider,shippedAt:row.shipped_at,deliveredAt:row.delivered_at,
       createdAt:row.created_at,updatedAt:row.updated_at,
       items:items.length?items.map(item=>({id:item.id,productId:item.product_id,name:item.product_name,sku:item.sku,quantity:item.quantity,unitPrice:item.unit_price,lineTotal:item.line_total})):Array.isArray(legacyItems)?legacyItems:[],
     });

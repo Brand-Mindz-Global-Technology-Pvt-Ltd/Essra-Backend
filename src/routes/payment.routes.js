@@ -389,7 +389,7 @@ async function verifyAttempt(
   }
   const result = await transaction(pool, async (db) => {
     const [locked] = await db.execute(
-      "SELECT id,user_id,status,payment_status,payment_environment,total,currency,coupon_code,discount_amount FROM account_orders WHERE id=? AND user_id=? FOR UPDATE",
+      "SELECT id,user_id,status,fulfillment_status,payment_status,payment_environment,total,currency,coupon_code,discount_amount FROM account_orders WHERE id=? AND user_id=? FOR UPDATE",
       [orderId, userId],
     );
     if (!locked.length) fail(404, "ORDER_NOT_FOUND", "Order not found.");
@@ -483,8 +483,13 @@ async function verifyAttempt(
       attempt.payment_environment === "sandbox" ? "test_paid" : "paid";
     if (!late && attempt.payment_environment === "production")
       await db.execute(
-        "UPDATE account_orders SET payment_status=?,payment_method='cashfree',status=IF(LOWER(status)='pending','confirmed',status) WHERE id=?",
+        "UPDATE account_orders SET payment_status=?,payment_method='cashfree',status=IF(LOWER(status)='pending','confirmed',status),fulfillment_status=IF(fulfillment_status='pending','confirmed',fulfillment_status) WHERE id=?",
         [paidStatus, orderId],
+      );
+    if (!late && attempt.payment_environment === "production" && locked[0].fulfillment_status === "pending")
+      await db.execute(
+        "INSERT INTO account_order_fulfillment_events(id,order_id,previous_status,fulfillment_status,note) VALUES(?,?,'pending','confirmed','Payment confirmed')",
+        [randomUUID(), orderId],
       );
     else
       await db.execute(

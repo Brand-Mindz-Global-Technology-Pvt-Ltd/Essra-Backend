@@ -81,8 +81,12 @@ export function offlineOrderRouter(pool, config) {
         ...addresses[0], name: customers[0].name, postalCode: addresses[0].postal_code,
       } : null;
       await db.execute(
-        "INSERT INTO account_orders(id,user_id,order_number,status,currency,total,subtotal,payment_status,payment_method,payment_environment,shipping_address,billing_address,items,order_channel,order_type,sales_org,customer_group,customer_type) VALUES(?,?,?,'confirmed','INR',?,?,?, ?,NULL,?,NULL,?,?,?, ?,?,?)",
+        "INSERT INTO account_orders(id,user_id,order_number,status,fulfillment_status,currency,total,subtotal,payment_status,payment_method,payment_environment,shipping_address,billing_address,items,order_channel,order_type,sales_org,customer_group,customer_type) VALUES(?,?,?,'confirmed','confirmed','INR',?,?,?, ?,NULL,?,NULL,?,?,?, ?,?,?)",
         [id, data.customerId, orderNumber, totalCents / 100, totalCents / 100, paymentStatus, paymentMethod, shippingAddress ? JSON.stringify(shippingAddress) : null, JSON.stringify(lines), orderChannelFor("admin-order"), data.orderType, data.salesOrg, customers[0].customer_group, customers[0].customer_type],
+      );
+      await db.execute(
+        "INSERT INTO account_order_fulfillment_events(id,order_id,previous_status,fulfillment_status,changed_by,note) VALUES(?,?,NULL,'confirmed',?,'Manual order created by admin')",
+        [randomUUID(), id, req.admin.id],
       );
       for (const item of lines)
         await db.execute(
