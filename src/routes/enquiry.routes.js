@@ -16,6 +16,8 @@ const dto = (row) => ({
   message: row.message, status: row.status, action: row.resolution_action || null,
   adminNote: row.admin_note, notificationStatus: row.notification_status,
   customerNotificationStatus: row.customer_notification_status,
+  statusNotificationStatus: row.status_notification_status,
+  statusNotificationSentAt: row.status_notification_sent_at,
   hasAttachment: Boolean(row.attachment_filename), attachmentFilename: row.attachment_filename,
   attachmentContentType: row.attachment_content_type, createdAt: row.created_at,
   updatedAt: row.updated_at, revision: Number(row.revision),
@@ -64,7 +66,7 @@ export function enquiryRouter(pool, mailer) {
   router.get("/", async (req, res) => {
     const filters = parse(filtersSchema, req.query), { sql, args } = whereFor(filters);
     const [[count]] = await pool.execute(`SELECT COUNT(*) total FROM contact_enquiries e${sql}`, args);
-    const [rows] = await pool.execute(`SELECT e.id,e.enquiry_number,e.customer_id,e.customer_name,e.email,e.phone,e.order_reference,e.category,e.department_name,e.message,e.status,e.resolution_action,e.admin_note,e.notification_status,e.customer_notification_status,e.attachment_filename,e.attachment_content_type,e.created_at,e.updated_at,e.revision FROM contact_enquiries e${sql} ORDER BY FIELD(e.status,'New','In Progress','Waiting for Customer','Closed'),e.created_at DESC,e.id DESC LIMIT ${filters.pageSize} OFFSET ${(filters.page - 1) * filters.pageSize}`, args);
+    const [rows] = await pool.execute(`SELECT e.id,e.enquiry_number,e.customer_id,e.customer_name,e.email,e.phone,e.order_reference,e.category,e.department_name,e.message,e.status,e.resolution_action,e.admin_note,e.notification_status,e.customer_notification_status,e.status_notification_status,e.status_notification_sent_at,e.attachment_filename,e.attachment_content_type,e.created_at,e.updated_at,e.revision FROM contact_enquiries e${sql} ORDER BY FIELD(e.status,'New','In Progress','Waiting for Customer','Closed'),e.created_at DESC,e.id DESC LIMIT ${filters.pageSize} OFFSET ${(filters.page - 1) * filters.pageSize}`, args);
     return ok(res, { items: rows.map(dto), total: Number(count.total), page: filters.page, pageSize: filters.pageSize, statuses: enquiryStatuses, categories, capabilities: { create: false, update: true, delete: false } });
   });
   router.get("/:id/attachment", async (req, res) => {
@@ -76,7 +78,7 @@ export function enquiryRouter(pool, mailer) {
     return res.send(row.attachment_data);
   });
   router.get("/:id", async (req, res) => {
-    const id = parse(idSchema, req.params.id), [[row]] = await pool.execute("SELECT id,enquiry_number,customer_id,customer_name,email,phone,order_reference,category,department_name,message,status,resolution_action,admin_note,notification_status,customer_notification_status,attachment_filename,attachment_content_type,created_at,updated_at,revision FROM contact_enquiries WHERE id=?", [id]);
+    const id = parse(idSchema, req.params.id), [[row]] = await pool.execute("SELECT id,enquiry_number,customer_id,customer_name,email,phone,order_reference,category,department_name,message,status,resolution_action,admin_note,notification_status,customer_notification_status,status_notification_status,status_notification_sent_at,attachment_filename,attachment_content_type,created_at,updated_at,revision FROM contact_enquiries WHERE id=?", [id]);
     if (!row) fail(404, "NOT_FOUND", "Enquiry not found.");
     const [events] = await pool.execute("SELECT e.event_type eventType,e.previous_status previousStatus,e.next_status nextStatus,e.resolution_action action,e.admin_note adminNote,e.created_at createdAt,COALESCE(a.name,'Customer') updatedBy FROM contact_enquiry_events e LEFT JOIN admin a ON a.id=e.admin_id WHERE e.enquiry_id=? ORDER BY e.created_at,e.id", [id]);
     return ok(res, { ...dto(row), events });
@@ -96,12 +98,25 @@ export function enquiryRouter(pool, mailer) {
       await connection.execute("INSERT INTO contact_enquiry_events(id,enquiry_id,admin_id,event_type,previous_status,next_status,resolution_action,admin_note) VALUES(?,?,?,'Updated',?,?,?,?)", [randomUUID(), id, req.admin.id, current.status, input.status, action, note || null]);
       updated = { id, enquiryNumber: current.enquiry_number, name: current.customer_name, email: current.email, status: input.status, action, shouldNotify: current.status !== input.status || (current.resolution_action || null) !== action, notificationStatus: "Not configured" };
     });
-    if (updated?.email && updated.shouldNotify && mailer?.contactConfigured && typeof mailer.sendEnquiryStatusUpdate === "function") {
-      try { await mailer.sendEnquiryStatusUpdate(updated); updated.customerNotificationStatus = "Sent"; }
-      catch { updated.customerNotificationStatus = "Failed"; }
-      await pool.execute("UPDATE contact_enquiries SET customer_notification_status=? WHERE id=?", [updated.customerNotificationStatus, id]);
+    if (updated?.shouldNotify) {
+      updated.statusNotificationStatus = "Not configured";
+      if (updated.email && mailer?.contactConfigured && typeof mailer.sendEnquiryStatusUpdate === "function") {
+        try { await mailer.sendEnquiryStatusUpdate(updated); updated.statusNotificationStatus = "Sent"; }
+        catch { updated.statusNotificationStatus = "Failed"; }
+      }
+      await pool.execute("UPDATE contact_enquiries SET status_notification_status=?,status_notification_sent_at=IF(?='Sent',UTC_TIMESTAMP(),status_notification_sent_at) WHERE id=?", [updated.statusNotificationStatus, updated.statusNotificationStatus, id]);
     }
-    return ok(res, { id, customerNotificationStatus: updated?.customerNotificationStatus || "Not sent" });
+    return ok(res, { id, revision: updated?.shouldNotify ? input.expectedRevision + 1 : input.expectedRevision, statusChanged: Boolean(updated?.shouldNotify), statusNotificationStatus: updated?.statusNotificationStatus || "Not sent" });
+  });
+  router.post("/:id/notify", async (req, res) => {
+    const id = parse(idSchema, req.params.id);
+    if (!mailer?.contactConfigured || typeof mailer.sendEnquiryStatusUpdate !== "function") fail(503, "EMAIL_NOT_CONFIGURED", "Status update email is not configured on the server.");
+    const [[row]] = await pool.execute("SELECT enquiry_number,customer_name,email,status,resolution_action FROM contact_enquiries WHERE id=?", [id]);
+    if (!row) fail(404, "NOT_FOUND", "Enquiry not found.");
+    try { await mailer.sendEnquiryStatusUpdate({ enquiryNumber: row.enquiry_number, name: row.customer_name, email: row.email, status: row.status, action: row.resolution_action }); }
+    catch { await pool.execute("UPDATE contact_enquiries SET status_notification_status='Failed' WHERE id=?", [id]); fail(502, "STATUS_EMAIL_FAILED", "The status email could not be sent. Please try again."); }
+    await pool.execute("UPDATE contact_enquiries SET status_notification_status='Sent',status_notification_sent_at=UTC_TIMESTAMP() WHERE id=?", [id]);
+    return ok(res, { id, statusNotificationStatus: "Sent" });
   });
   return router;
 }
