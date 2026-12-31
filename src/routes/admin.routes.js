@@ -24,11 +24,11 @@ const paging = z.object({
   status: z.enum(["", "Active", "Inactive"]).default(""),
 });
 
-export function adminRouter(pool, config, authenticate) {
+export function adminRouter(pool, config, authenticate, mailer) {
   const router = Router();
   router.use(authenticate);
   router.use('/offers',couponRouter(pool));
-  router.use('/enquiries', enquiryRouter(pool));
+  router.use('/enquiries', enquiryRouter(pool, mailer));
   router.use('/blogs', adminBlogRouter(pool));
   router.use('/recipes', adminRecipeRouter(pool));
   router.use('/payments', adminPaymentRouter(pool, config));
@@ -43,7 +43,7 @@ export function adminRouter(pool, config, authenticate) {
   router.use("/categories", categoryRouter(pool));
   router.use('/products/:productId/reviews',adminReviewsRouter(pool));
   router.use('/products',productRouter(pool));
-  const orderListFilters = paging.extend({
+  const orderListFilters = paging.omit({ search: true }).extend({
     status: z.string().trim().max(30).default(""),
     channel: z.enum(["", "Online", "Manual", "Others"]).default(""),
     orderId: z.string().trim().max(100).default(""),
@@ -55,12 +55,8 @@ export function adminRouter(pool, config, authenticate) {
     createdFrom: z.union([z.literal(""), z.string().regex(/^\d{4}-\d{2}-\d{2}$/)]).default(""),
     createdTo: z.union([z.literal(""), z.string().regex(/^\d{4}-\d{2}-\d{2}$/)]).default(""),
   }).strict();
-  const orderConditions = ({ search, status, channel, orderId, customerId, customerType, customerGroup, orderType, salesOrg, createdFrom, createdTo }) => {
+  const orderConditions = ({ status, channel, orderId, customerId, customerType, customerGroup, orderType, salesOrg, createdFrom, createdTo }) => {
     const conditions = ["COALESCE(o.payment_environment,'production')<>'sandbox'", "LOWER(COALESCE(o.payment_status,''))<>'test_paid'"], params = [];
-    if (search) {
-      conditions.push("(LOCATE(?,CONCAT('ESSRA-',LPAD(o.public_order_number,6,'0')))>0 OR LOCATE(?,o.order_number)>0 OR LOCATE(?,u.name)>0 OR LOCATE(?,u.email)>0)");
-      params.push(search, search, search, search);
-    }
     if (orderId) { conditions.push("(LOWER(CONCAT('ESSRA-',LPAD(o.public_order_number,6,'0'))) LIKE LOWER(?) OR LOWER(o.order_number) LIKE LOWER(?))"); params.push(`%${orderId}%`, `%${orderId}%`); }
     if (customerId) { conditions.push("LOWER(CONCAT('essra-',LPAD(u.customer_number,2,'0'))) LIKE LOWER(?)"); params.push(`%${customerId}%`); }
     if (customerType === "Unverified") conditions.push("o.customer_type IS NULL");

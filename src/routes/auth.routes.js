@@ -44,16 +44,19 @@ const publicUser = (user) => ({
   phone: user.phone,
 });
 
-export function authMiddleware(pool, config) {
+export function authMiddleware(pool, config, { optional = false } = {}) {
   return async (req, res, next) => {
     const token = req.cookies[sessionCookieName(config, req)];
-    if (!token || !/^[a-f0-9]{64}$/.test(token))
+    if (!token || !/^[a-f0-9]{64}$/.test(token)) {
+      if (optional) return next();
       fail(401, "UNAUTHENTICATED", "Please log in.");
+    }
     const [rows] = await pool.execute(
       `SELECT u.id,u.name,u.username,u.email,u.phone,u.active,s.csrf_token,s.token_hash FROM sessions s JOIN users u ON u.id=s.user_id
       WHERE s.token_hash=? AND s.expires_at>UTC_TIMESTAMP() AND u.active=TRUE`,
       [digest(token)],
     );
+    if (!rows.length && optional) return next();
     if (!rows.length)
       fail(
         401,
@@ -61,10 +64,10 @@ export function authMiddleware(pool, config) {
         "Your session has expired. Please log in again.",
       );
     req.user = rows[0];
-    if (
+    if (!optional && (
       !["GET", "HEAD", "OPTIONS"].includes(req.method) &&
       !safeEqual(req.get("X-CSRF-Token"), req.user.csrf_token)
-    ) {
+    )) {
       fail(403, "CSRF_INVALID", "A valid CSRF token is required.");
     }
     next();

@@ -113,12 +113,12 @@ export function createApp({ pool, config, logRequests = true, mailer = createSig
   app.use('/api/v1/catalog/categories',publicCategoryRouter(pool));
   app.use('/api/v1/blogs', publicBlogRouter(pool));
   app.use('/api/v1/recipes', publicRecipeRouter(pool));
-  app.use('/api/v1/contact', contactRouter(pool, mailer));
+  app.use('/api/v1/contact', authMiddleware(pool, config, { optional: true }), contactRouter(pool, mailer));
   app.use('/api/v1/payments/cashfree', cashfreeWebhookRouter(pool, config));
   app.use("/api/v1/account", accountRouter(pool, authenticate, config, sms));
   const authenticateAdmin = adminMiddleware(pool, config);
   app.use("/api/v1/admin/auth", adminAuthRouter(pool, config, authenticateAdmin, { mailer }));
-  app.use("/api/v1/admin", adminRouter(pool, config, authenticateAdmin));
+  app.use("/api/v1/admin", adminRouter(pool, config, authenticateAdmin, mailer));
 
   app.use((req, res, next) =>
     next(new ApiError(404, "NOT_FOUND", "Endpoint not found.")),

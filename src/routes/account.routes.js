@@ -52,6 +52,31 @@ export function accountRouter(pool, authenticate, config={}, sms) {
   const router = Router();
   router.use(authenticate);
   router.use('/products/:productId/reviews',customerReviewsRouter(pool));
+  router.get('/enquiries', async (req, res) => {
+    const input = parse(z.object({ page: z.coerce.number().int().min(1).default(1), pageSize: z.coerce.number().int().min(1).max(50).default(20) }).strict(), req.query);
+    const [[count]] = await pool.execute('SELECT COUNT(*) total FROM contact_enquiries WHERE customer_id=?', [req.user.id]);
+    const [items] = await pool.execute(
+      `SELECT enquiry_number enquiryNumber,category,order_reference orderId,status,resolution_action action,created_at receivedAt,updated_at updatedAt
+       FROM contact_enquiries WHERE customer_id=? ORDER BY created_at DESC,id DESC LIMIT ${input.pageSize} OFFSET ${(input.page-1)*input.pageSize}`,
+      [req.user.id],
+    );
+    return ok(res, { items, total: Number(count.total), page: input.page, pageSize: input.pageSize });
+  });
+  router.get('/enquiries/:number', async (req, res) => {
+    const number = parse(z.string().regex(/^\d{5}$/), req.params.number);
+    const [[row]] = await pool.execute(
+      `SELECT enquiry_number enquiryNumber,category,department_name subject,order_reference orderId,message,status,resolution_action action,created_at receivedAt,updated_at updatedAt
+       FROM contact_enquiries WHERE customer_id=? AND enquiry_number=?`,
+      [req.user.id, number],
+    );
+    if (!row) fail(404, 'NOT_FOUND', 'Enquiry not found.');
+    const [events] = await pool.execute(
+      `SELECT previous_status previousStatus,next_status status,created_at createdAt
+       FROM contact_enquiry_events WHERE enquiry_id=(SELECT id FROM contact_enquiries WHERE customer_id=? AND enquiry_number=?) ORDER BY created_at,id`,
+      [req.user.id, number],
+    );
+    return ok(res, { ...row, events });
+  });
   router.use("/mobile", mobileChangeRouter(pool,config,sms));
   router.use("/orders", orderRouter(pool, config));
   router.use('/payments', customerPaymentRouter(pool, config));

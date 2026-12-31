@@ -55,13 +55,14 @@ export function createSignupMailer(
           from: { name: "ESSRA Website Enquiries", address: config.SMTP_FROM },
           to: { address: config.CONTACT_TO || config.SMTP_FROM },
           replyTo: { name: input.name, address: input.email },
-          subject: `ESSRA enquiry: ${input.subject}`,
+          subject: `ESSRA enquiry ${input.enquiryNumber}: ${input.subject}`,
           text: [
             `Name: ${input.name}`,
             `Email: ${input.email}`,
             `Phone: ${input.phone}`,
             `Order ID: ${input.orderId || "Not provided"}`,
             `Subject: ${input.subject}`,
+            `Enquiry ID: ${input.enquiryNumber}`,
             "",
             input.message,
           ].join("\n"),
@@ -81,6 +82,40 @@ export function createSignupMailer(
       } finally {
         transport?.close();
       }
+    },
+    async sendEnquiryAcknowledgement(input) {
+      let transport;
+      try {
+        transport = await transportForRequest();
+        const result = await transport.sendMail({
+          from: { name: "ESSRA Support", address: config.SMTP_FROM },
+          to: { address: input.email },
+          subject: `We received your ESSRA enquiry ${input.enquiryNumber}`,
+          headers: { "Auto-Submitted": "auto-generated", "X-Auto-Response-Suppress": "All" },
+          text: `Hi ${input.name},\n\nWe received your enquiry and our team will review it.\n\nEnquiry ID: ${input.enquiryNumber}\nCategory: ${input.category}\nSubject: ${input.subject}\nStatus: New\n\nPlease keep your Enquiry ID for future updates.\n\nESSRA Support`,
+        });
+        if (!result.accepted?.length || result.rejected?.length) throw new Error("ENQUIRY_ACK_REJECTED");
+      } catch {
+        logger.error(JSON.stringify({ event: "enquiry_acknowledgement_failed" }));
+        throw new ApiError(503, "ENQUIRY_EMAIL_UNAVAILABLE", "The enquiry acknowledgement could not be sent.");
+      } finally { transport?.close(); }
+    },
+    async sendEnquiryStatusUpdate(input) {
+      let transport;
+      try {
+        transport = await transportForRequest();
+        const result = await transport.sendMail({
+          from: { name: "ESSRA Support", address: config.SMTP_FROM },
+          to: { address: input.email },
+          subject: `Update on ESSRA enquiry ${input.enquiryNumber}`,
+          headers: { "Auto-Submitted": "auto-generated", "X-Auto-Response-Suppress": "All" },
+          text: `Hi ${input.name},\n\nThe status of your ESSRA enquiry has been updated.\n\nEnquiry ID: ${input.enquiryNumber}\nStatus: ${input.status}\n${input.action ? `Resolution: ${input.action}\n` : ""}\nOur team will contact you if we need more information.\n\nESSRA Support`,
+        });
+        if (!result.accepted?.length || result.rejected?.length) throw new Error("ENQUIRY_STATUS_REJECTED");
+      } catch {
+        logger.error(JSON.stringify({ event: "enquiry_status_email_failed" }));
+        throw new ApiError(503, "ENQUIRY_EMAIL_UNAVAILABLE", "The enquiry status update could not be sent.");
+      } finally { transport?.close(); }
     },
     async verify() {
       if (!configured)

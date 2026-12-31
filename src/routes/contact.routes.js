@@ -3,6 +3,9 @@ import { rateLimit } from "express-rate-limit";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { fail, ok, parse } from "../http.js";
+import { transaction } from "../db.js";
+
+const categories = ["Product Enquiries", "Business Partnerships", "Order Assistance", "General Enquiry"];
 
 const attachmentSchema = z.object({
   filename: z.string().min(1).max(200),
@@ -15,6 +18,7 @@ export const contactSchema = z.object({
   email: z.string().trim().email().max(254).transform((value) => value.toLowerCase()),
   phone: z.string().trim().max(30).regex(/^\+?[\d ().-]+$/).refine((value) => value.replace(/\D/g, "").length >= 7 && value.replace(/\D/g, "").length <= 15, "Enter a valid phone number."),
   orderId: z.string().trim().max(80).default(""),
+  category: z.enum(categories).default("General Enquiry"),
   departmentId: z.string().uuid(),
   message: z.string().trim().min(10).max(5000),
   website: z.string().max(200).optional(),
@@ -73,23 +77,36 @@ export function contactRouter(pool, mailer) {
     const [[department]] = await pool.execute("SELECT id,name FROM enquiry_departments WHERE id=? AND active=TRUE", [input.departmentId]);
     if (!department) fail(422, "INVALID_ENQUIRY_DEPARTMENT", "Choose an available enquiry subject.");
     const id = randomUUID();
-    await pool.execute(
-      `INSERT INTO contact_enquiries(id,department_id,department_name,customer_name,email,phone,order_reference,message,attachment_filename,attachment_content_type,attachment_data,admin_note)
-       VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
-      [id, department.id, department.name, input.name, input.email, input.phone, input.orderId, input.message,
-        attachment?.filename || null, attachment?.contentType || null, attachment?.content || null, ""],
-    );
-    let notificationStatus = "Not configured";
+    const enquiryNumber = await transaction(pool, async (connection) => {
+      const [[sequence]] = await connection.execute("SELECT next_number FROM contact_enquiry_sequence WHERE id=1 FOR UPDATE");
+      if (!sequence || Number(sequence.next_number) > 99999) fail(503, "ENQUIRY_NUMBERS_EXHAUSTED", "We cannot accept enquiries right now. Please contact ESSRA directly.");
+      const number = String(sequence.next_number).padStart(5, "0");
+      await connection.execute("UPDATE contact_enquiry_sequence SET next_number=next_number+1 WHERE id=1");
+      await connection.execute(
+        `INSERT INTO contact_enquiries(id,enquiry_number,customer_id,department_id,department_name,category,customer_name,email,phone,order_reference,message,attachment_filename,attachment_content_type,attachment_data,admin_note)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        [id, number, req.user?.id || null, department.id, department.name, input.category, input.name, input.email, input.phone, input.orderId, input.message,
+          attachment?.filename || null, attachment?.contentType || null, attachment?.content || null, ""],
+      );
+      await connection.execute("INSERT INTO contact_enquiry_events(id,enquiry_id,admin_id,event_type,previous_status,next_status) VALUES(?,?,NULL,'Submitted',NULL,'New')", [randomUUID(), id]);
+      return number;
+    });
+    let notificationStatus = "Not configured", customerNotificationStatus = "Not configured";
     if (mailer?.contactConfigured && typeof mailer.sendContactMessage === "function") {
       try {
-        await mailer.sendContactMessage({ ...input, subject: department.name }, attachment && { filename: attachment.filename, content: attachment.content, contentType: attachment.contentType });
+        await mailer.sendContactMessage({ ...input, subject: department.name, enquiryNumber }, attachment && { filename: attachment.filename, content: attachment.content, contentType: attachment.contentType });
         notificationStatus = "Sent";
       } catch {
         notificationStatus = "Failed";
       }
       await pool.execute("UPDATE contact_enquiries SET notification_status=? WHERE id=?", [notificationStatus, id]);
+      try {
+        await mailer.sendEnquiryAcknowledgement({ ...input, enquiryNumber, subject: department.name });
+        customerNotificationStatus = "Sent";
+      } catch { customerNotificationStatus = "Failed"; }
+      await pool.execute("UPDATE contact_enquiries SET customer_notification_status=? WHERE id=?", [customerNotificationStatus, id]);
     }
-    return ok(res, { received: true, notificationStatus }, 202);
+    return ok(res, { received: true, enquiryNumber, status: "New", notificationStatus, customerNotificationStatus }, 202);
   });
   return router;
 }
