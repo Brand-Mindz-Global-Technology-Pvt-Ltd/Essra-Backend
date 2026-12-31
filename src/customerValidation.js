@@ -63,7 +63,10 @@ export const customerInput = z
       (value) => (value === "" ? null : value),
       z.enum(["B2B", "B2C"]).nullable(),
     ).optional(),
-    customerGroup: optionalText(80),
+    customerGroup: z.preprocess(
+      (value) => (value === '' || value == null ? undefined : value),
+      z.enum(['Customer', 'Distributor', 'Retailer', 'Super Market', 'APARTMENT', 'TRUST']).optional(),
+    ),
     status: z.enum(["Active", "Inactive"]).default("Active"),
     notes: optionalText(10000),
     addresses: z

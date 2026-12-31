@@ -56,7 +56,7 @@ export function accountRouter(pool, authenticate, config={}, sms) {
     const input = parse(z.object({ page: z.coerce.number().int().min(1).default(1), pageSize: z.coerce.number().int().min(1).max(50).default(20) }).strict(), req.query);
     const [[count]] = await pool.execute('SELECT COUNT(*) total FROM contact_enquiries WHERE customer_id=?', [req.user.id]);
     const [items] = await pool.execute(
-      `SELECT enquiry_number enquiryNumber,category,order_reference orderId,status,resolution_action action,created_at receivedAt,updated_at updatedAt
+      `SELECT enquiry_number enquiryNumber,category,order_reference orderId,status,IF(resolution_action='Voucher',NULL,resolution_action) action,created_at receivedAt,updated_at updatedAt
        FROM contact_enquiries WHERE customer_id=? ORDER BY created_at DESC,id DESC LIMIT ${input.pageSize} OFFSET ${(input.page-1)*input.pageSize}`,
       [req.user.id],
     );
@@ -65,7 +65,7 @@ export function accountRouter(pool, authenticate, config={}, sms) {
   router.get('/enquiries/:number', async (req, res) => {
     const number = parse(z.string().regex(/^\d{5}$/), req.params.number);
     const [[row]] = await pool.execute(
-      `SELECT enquiry_number enquiryNumber,category,department_name subject,order_reference orderId,message,status,resolution_action action,created_at receivedAt,updated_at updatedAt
+      `SELECT enquiry_number enquiryNumber,category,department_name subject,order_reference orderId,message,status,IF(resolution_action='Voucher',NULL,resolution_action) action,created_at receivedAt,updated_at updatedAt
        FROM contact_enquiries WHERE customer_id=? AND enquiry_number=?`,
       [req.user.id, number],
     );

@@ -5,7 +5,7 @@ import { transaction } from "../db.js";
 import { fail, ok, parse } from "../http.js";
 
 const enquiryStatuses = ["New", "In Progress", "Waiting for Customer", "Closed"];
-const enquiryActions = ["Resolved", "Refund Initiated", "Replacement", "Voucher"];
+const enquiryActions = ["Resolved", "Refund Initiated", "Replacement"];
 const categories = ["Product Enquiries", "Business Partnerships", "Order Assistance", "General Enquiry"];
 const departmentInput = z.object({ name: z.string().trim().min(2).max(100), description: z.string().trim().max(300).default(""), sortOrder: z.coerce.number().int().min(0).max(65535).default(0), active: z.boolean().default(true), expectedRevision: z.coerce.number().int().min(1).optional() }).strict();
 const idSchema = z.string().uuid();
@@ -13,7 +13,7 @@ const dto = (row) => ({
   id: row.id, enquiryNumber: row.enquiry_number, customerId: row.customer_id || null,
   name: row.customer_name, email: row.email, phone: row.phone,
   orderReference: row.order_reference, category: row.category, department: row.department_name,
-  message: row.message, status: row.status, action: row.resolution_action || null,
+  message: row.message, status: row.status, action: row.resolution_action === "Voucher" ? null : row.resolution_action || null,
   adminNote: row.admin_note, notificationStatus: row.notification_status,
   customerNotificationStatus: row.customer_notification_status,
   statusNotificationStatus: row.status_notification_status,
@@ -56,9 +56,22 @@ export function enquiryRouter(pool, mailer) {
     if (!result.affectedRows) { const [[current]] = await pool.execute("SELECT revision FROM enquiry_departments WHERE id=?", [id]); if (!current) fail(404, "NOT_FOUND", "Enquiry subject not found."); fail(409, "REVISION_CONFLICT", "This enquiry subject changed. Reload and try again."); }
     return ok(res, { id });
   });
+  router.get("/stats", async (_req, res) => {
+    const [[row]] = await pool.execute(
+      `SELECT COUNT(*) total,
+        COALESCE(SUM(status='New'),0) newCount,
+        COALESCE(SUM(status='In Progress'),0) inProgress,
+        COALESCE(SUM(status='Waiting for Customer'),0) waitingForCustomer,
+        COALESCE(SUM(status='Closed'),0) resolvedCount,
+        COALESCE(SUM(resolution_action='Refund Initiated'),0) refund,
+        COALESCE(SUM(resolution_action='Replacement'),0) replacement
+       FROM contact_enquiries`,
+    );
+    return ok(res, { stats: Object.fromEntries(Object.entries(row).map(([key, value]) => [key, Number(value)])) });
+  });
   router.get("/export", async (req, res) => {
     const filters = parse(filtersSchema.omit({ page: true, pageSize: true }), req.query), { sql, args } = whereFor(filters);
-    const [rows] = await pool.execute(`SELECT e.enquiry_number,e.customer_id,e.customer_name,e.category,e.order_reference,e.created_at,e.status,e.resolution_action FROM contact_enquiries e${sql} ORDER BY e.created_at DESC,e.id DESC`, args);
+    const [rows] = await pool.execute(`SELECT e.enquiry_number,e.customer_id,e.customer_name,e.category,e.order_reference,e.created_at,e.status,IF(e.resolution_action='Voucher',NULL,e.resolution_action) resolution_action FROM contact_enquiries e${sql} ORDER BY e.created_at DESC,e.id DESC`, args);
     const lines = [["Enquiry ID", "Customer ID", "Customer Name", "Category", "Order ID", "Received At", "Status", "Action"], ...rows.map((row) => [row.enquiry_number,row.customer_id,row.customer_name,row.category,row.order_reference,row.created_at,row.status,row.resolution_action])];
     res.set({ "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": `attachment; filename="essra-enquiries-${new Date().toISOString().slice(0,10)}.csv"`, "Cache-Control": "no-store" });
     return res.send(`\uFEFF${lines.map((line) => line.map(csvCell).join(",")).join("\r\n")}`);
@@ -80,7 +93,7 @@ export function enquiryRouter(pool, mailer) {
   router.get("/:id", async (req, res) => {
     const id = parse(idSchema, req.params.id), [[row]] = await pool.execute("SELECT id,enquiry_number,customer_id,customer_name,email,phone,order_reference,category,department_name,message,status,resolution_action,admin_note,notification_status,customer_notification_status,status_notification_status,status_notification_sent_at,attachment_filename,attachment_content_type,created_at,updated_at,revision FROM contact_enquiries WHERE id=?", [id]);
     if (!row) fail(404, "NOT_FOUND", "Enquiry not found.");
-    const [events] = await pool.execute("SELECT e.event_type eventType,e.previous_status previousStatus,e.next_status nextStatus,e.resolution_action action,e.admin_note adminNote,e.created_at createdAt,COALESCE(a.name,'Customer') updatedBy FROM contact_enquiry_events e LEFT JOIN admin a ON a.id=e.admin_id WHERE e.enquiry_id=? ORDER BY e.created_at,e.id", [id]);
+    const [events] = await pool.execute("SELECT e.event_type eventType,e.previous_status previousStatus,e.next_status nextStatus,IF(e.resolution_action='Voucher',NULL,e.resolution_action) action,e.admin_note adminNote,e.created_at createdAt,COALESCE(a.name,'Customer') updatedBy FROM contact_enquiry_events e LEFT JOIN admin a ON a.id=e.admin_id WHERE e.enquiry_id=? ORDER BY e.created_at,e.id", [id]);
     return ok(res, { ...dto(row), events });
   });
   router.patch("/:id", async (req, res) => {
@@ -111,7 +124,7 @@ export function enquiryRouter(pool, mailer) {
   router.post("/:id/notify", async (req, res) => {
     const id = parse(idSchema, req.params.id);
     if (!mailer?.contactConfigured || typeof mailer.sendEnquiryStatusUpdate !== "function") fail(503, "EMAIL_NOT_CONFIGURED", "Status update email is not configured on the server.");
-    const [[row]] = await pool.execute("SELECT enquiry_number,customer_name,email,status,resolution_action FROM contact_enquiries WHERE id=?", [id]);
+    const [[row]] = await pool.execute("SELECT enquiry_number,customer_name,email,status,IF(resolution_action='Voucher',NULL,resolution_action) resolution_action FROM contact_enquiries WHERE id=?", [id]);
     if (!row) fail(404, "NOT_FOUND", "Enquiry not found.");
     try { await mailer.sendEnquiryStatusUpdate({ enquiryNumber: row.enquiry_number, name: row.customer_name, email: row.email, status: row.status, action: row.resolution_action }); }
     catch { await pool.execute("UPDATE contact_enquiries SET status_notification_status='Failed' WHERE id=?", [id]); fail(502, "STATUS_EMAIL_FAILED", "The status email could not be sent. Please try again."); }

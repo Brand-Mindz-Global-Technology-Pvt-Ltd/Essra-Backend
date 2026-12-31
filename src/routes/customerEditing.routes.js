@@ -15,6 +15,7 @@ import {
 } from "../customerRegistration.js";
 
 const idSchema = z.string().uuid();
+const defaultCustomerGroup = (customerType) => customerType === "B2B" ? "Distributor" : "Customer";
 const addressSchema = customerInput.shape.addresses.unwrap().element;
 const addressDto = (row) => ({
   id: row.id,
@@ -199,6 +200,14 @@ export function customerEditingRouter(pool) {
         const old = req.params.id
           ? await lockedCustomer(connection, id, input.expectedRevision)
           : null;
+        const customerType = input.customerType !== undefined
+          ? input.customerType
+          : old ? old.customer_type : customerRegistrationFor("admin").customerType;
+        const customerGroup = input.customerGroup || (
+          old && (input.customerType === undefined || input.customerType === old.customer_type)
+            ? old.customer_group
+            : null
+        ) || defaultCustomerGroup(customerType);
         const [duplicates] = await connection.execute(
           "SELECT id FROM users WHERE phone_e164=? AND id<>?",
           [phone.number, id],
@@ -230,8 +239,8 @@ export function customerEditingRouter(pool) {
               phone.country,
               input.email,
               alternate,
-              input.customerType ?? old.customer_type,
-              input.customerGroup || null,
+              customerType,
+              customerGroup,
               input.status === "Active",
               input.notes,
               req.admin.id,
@@ -267,8 +276,8 @@ export function customerEditingRouter(pool) {
               alternate,
               input.status === "Active",
               customerRegistrationFor("admin").registrationSource,
-              input.customerType ?? customerRegistrationFor("admin").customerType,
-              input.customerGroup || null,
+              customerType,
+              customerGroup,
               input.notes,
               req.admin.id,
               req.admin.id,
